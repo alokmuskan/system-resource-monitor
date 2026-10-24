@@ -81,7 +81,8 @@ erDiagram
 ```
 
 There is **no foreign key** from `samples` to `collector_runs`, deliberately: attaching a `run_id` to every
-row costs 8 bytes × 86 400 rows/day and creates an ordering problem (the run row must exist before the first
+row costs 8 bytes × 17 280 rows/day at the default 5 s interval (86 400 at 1 s) and creates an ordering problem
+(the run row must exist before the first
 sample). Attribution by time range is exact, cheap, and needs no join. `collector_runs` is a run **log**, and
 its presence makes "was the app even running?" answerable without inference.
 
@@ -430,14 +431,15 @@ DELETE FROM collector_runs
 |---|---|---|
 | `samples` row payload | ≈ 110 B | 8 B `ts_ms` + 2 B `interval_ms` + 8 B `cpu_percent` + 32 B for the four REAL rate columns + ≈ 30 B for six INTEGER byte counters (SQLite stores an integer in 1–8 B by magnitude, not 8 B fixed) + 1 B `is_gap` + ≈ 15 B record header ≈ 96 B, rounded up to 110 B for varint/alignment overhead. Measured in Phase 2 |
 | Page/index overhead | ≈ +30 % | B-tree fill factor, WAL frames |
-| **Per day at 1 Hz** | **≈ 12 MB** | 86 400 rows × ≈ 140 B |
-| 7 days (P-06) | **≈ 85 MB** | Under NFR-06's 150 MB bound |
+| **Per day at the 5 s default** | **≈ 2.4 MB** | 17 280 rows × ≈ 140 B |
+| 7 days at the default (P-06) | **≈ 17 MB** | Under NFR-06's 40 MB bound |
+| 7 days at the supported 1 s interval | **≈ 85 MB** | 604 800 rows; under NFR-06's 150 MB bound, and the setting the report must flag if used for long sessions |
 | Events | negligible | A few hundred rows per year at realistic rates |
 | Runs | negligible | A few hundred rows per year |
 
-These are **estimates** until T-DB-04 measures the actual file growth over a 10-minute run and extrapolates.
-If the measurement disagrees, this table and NFR-06 are updated together — the number is not quietly
-dropped.
+These are **estimates** until T-DB-04 measures the actual file growth over a 10-minute run and extrapolates —
+at the default interval and again at 1 s, because the two differ by 5×. If a measurement disagrees, this table
+and NFR-06 are updated together; the number is not quietly dropped.
 
 ---
 
@@ -486,7 +488,7 @@ dropped.
 | Retention tests | Insert rows across a synthetic cutoff, run `prune()`, assert counts and that open episodes survive |
 | Migration tests | Create a v1 DB from a fixture SQL script, bump the code version, assert the additive column exists and old rows read `NULL` |
 | Query-plan checks | `EXPLAIN QUERY PLAN` asserts `samples` range queries use the PK and that the events query uses `idx_events_started` (guards against accidental scans as data grows) |
-| Concurrency test | One thread inserting at 1 Hz (accelerated) while another runs 100 range queries; assert no `SQLITE_BUSY` leaks to the caller and no rows are lost |
+| Concurrency test | One thread inserting at the configured interval (accelerated) while another runs 100 range queries; assert no `SQLITE_BUSY` leaks to the caller and no rows are lost |
 
 ---
 
@@ -496,7 +498,7 @@ dropped.
 |---|---|
 | Per-metric tables (`cpu_samples`, `mem_samples`, …) | Every chart needs all four metrics over the same timeline; that becomes 4 queries or 3 joins per poll, plus 4 inserts per tick |
 | Entity-attribute-value (`sample_id, metric, value`) | Flexible but unreadable SQL, 4× the rows, and no type safety; the metric set is known |
-| Rollup/aggregate tables (1 min, 1 h) | Removes query-time work that is already cheap (≤ 3600 rows for 1 h); adds a second write path, backfill logic, and prune rules for no measurable gain at this scale |
+| Rollup/aggregate tables (1 min, 1 h) | Removes query-time work that is already cheap (720 rows for 1 h at the default, 3600 at 1 s); adds a second write path, backfill logic, and prune rules for no measurable gain at this scale |
 | Storing cumulative counters and deriving rates in SQL | Duplicates the rate logic in two languages and makes gaps/resets unrepresentable per row |
 | `DATETIME` text columns | String comparison cost, timezone ambiguity, no arithmetic without `strftime` |
 | `REAL` Unix seconds | Floating-point timestamps drift and duplicate at ms precision |

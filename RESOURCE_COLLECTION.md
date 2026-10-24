@@ -201,7 +201,7 @@ figure.
 
 | Rule | Value / behavior |
 |---|---|
-| Interval | P-01, default 1000 ms; valid 500–10000 ms; values outside are rejected at startup with a clear error |
+| Interval | P-01, default **5000 ms** (D-026); 1000 ms supported for demonstrations; valid 500–10000 ms; values outside are rejected at startup with a clear error |
 | Cadence | Absolute deadlines from `time.monotonic_ns()`, not `sleep(interval)`; drift does not accumulate |
 | Ticks missed while behind | Skipped, not burst-replayed. Skipping produces a gap-detection decision on the next successful tick (RC-08) rather than a burst of near-zero-interval samples that would inflate rates |
 | Measured interval | `interval_ms = round((monotonic_now − monotonic_prev) / 1e6)`, stored per row, even when it differs from the request |
@@ -209,13 +209,16 @@ figure.
 | Max drift tolerated | If a tick lands more than one full interval late, the loop resets its deadline to now and continues (§4.1 of `SYSTEM_ARCHITECTURE.md`) |
 | Collect ordering | CPU → memory → disk I/O → disk space → network, all within one tick, `ts_ms` taken **after** the last read (specification §7.1) |
 
-**Why not sample faster than 500 ms?** Windows counters are snapshot-based (L-02); at short intervals the
-quantization noise dominates the signal, and psutil's own documentation warns about short intervals.
-500 ms is the enforced floor, 1 s is the default, and NFR-01's budget assumes 1 s.
+**Why 5 s by default, and why not faster than 500 ms?** Windows counters are snapshot-based (L-02); at short
+intervals the quantization noise grows relative to the signal, and psutil's own documentation warns about short
+intervals. A 5 s default also keeps the sample count (and therefore storage, WAL churn, and chart points) modest
+— 17 280 rows/day instead of 86 400 — while a dashboard does not need sub-second resolution to answer "is this
+machine struggling?". The 500 ms floor protects the counters; 1 s is supported and is what the controlled
+demonstrations and benchmarks use. NFR-01 is measured at both the default and 1 s.
 
 **Disk space is read on a slower cadence.** Occupancy changes on human timescales. It is read every 30th
-tick (C-03, ≈30 s at 1 Hz) and the last known value is repeated in intervening rows, so every row is
-self-contained for charting and export. Rationale: `disk_usage` stats the filesystem, which is more
+tick (C-03, ≈150 s at the 5 s default, ≈30 s at 1 s) and the last known value is repeated in intervening rows, so
+every row is self-contained for charting and export. Rationale: `disk_usage` stats the filesystem, which is more
 expensive than reading counters.
 
 ---
@@ -260,8 +263,9 @@ claim.
 
 - The collector records `time.process_time_ns()` at the start and end of each sampling cycle and keeps a
   rolling mean.
-- Every 60 samples it logs one line: `sample_overhead_ms_mean=…, cpu_share_pct_of_one_core=…` where the
-  share is `mean_cycle_cpu_time / interval × 100`.
+- Every 60 samples (≈5 min at the default interval) it logs one line:
+  `sample_overhead_ms_mean=…, cpu_share_pct_of_one_core=…` where the share is
+  `mean_cycle_cpu_time / interval × 100`.
 - Phase 2 acceptance requires that number ≤ 1.0 % at P-01 on the reference machine (NFR-01). The measurement
   method and its one weakness — `process_time` includes FastAPI/JSON work when running in combined mode —
   are recorded in `TESTING_PLAN.md` (T-PERF-01 measures in `collect` mode to isolate the collector).
@@ -313,7 +317,7 @@ In the sampling loop this is automatic (the first deadline is one interval away)
 the first row is printed after one interval, not at t=0.
 
 **RC-08 — Gaps are explicit.** If `dt > P-11` (the gap threshold, i.e. `gap_factor × configured_interval`,
-3 s by default) or `dt <= 0`:
+15 s by default at a 5 s interval) or `dt <= 0`:
 `is_gap = 1`, all `*_bps` are `NULL`, CPU and memory are still stored (they are state, not deltas), the
 detector is told `gap` (closing open episodes with `end_reason = "collector_gap"`), and the collector logs
 `collection_gap` with the measured duration. Charts render a break at a gap; they must not draw a line across
@@ -357,10 +361,10 @@ t=4.0 s   read_bytes = 4_294_967_296   delta 4.29 GB    → 4.0 GiB/s (under cei
 ### 8.2 Gap after laptop sleep
 
 ```
-configured interval = 1000 ms, gap_factor = 3  → threshold 3000 ms
+configured interval = 5000 ms, gap_factor = 3  → threshold 15 000 ms
 t=10.000 s  sample written normally
    ... laptop sleeps 20 minutes ...
-t=1210.000 s  dt ≈ 1_200_000 ms > 3000 ms
+t=1210.000 s  dt ≈ 1_200_000 ms > 15 000 ms
               → is_gap = 1, disk/net rates NULL, CPU/RAM stored, episodes closed with
                 end_reason="collector_gap", log collection_gap duration=1200.0 s
 ```

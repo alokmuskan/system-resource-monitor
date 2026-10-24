@@ -74,12 +74,14 @@ reordered**: skipping storage to reach the charts is exactly the failure this pl
 | Dependencies | `requirements.txt`, `requirements-dev.txt` per `TECH_STACK.md` §9 |
 | Configuration template | `config.example.toml` with every P-* key and commented defaults |
 | Hygiene | `.gitignore` (`data/`, `logs/`, `__pycache__/`, `.venv/`, `*.db-wal`, `*.db-shm`), `.gitkeep` files |
-| Decision log | `DECISIONS.md` seeded with D-001…D-021 |
+| Decision log | `DECISIONS.md` seeded with D-001…D-030 |
+| Licence | `LICENSE` with the standard MIT text (D-030). The copyright holder line must be filled in by the project owner — it cannot be generated without a real name |
 
 **Tasks**
 
 1. Review every document against `PROJECT_SPECIFICATION.md` §6/§7; fix contradictions (§6 checklist).
-2. Close or explicitly defer O-01 … O-06 in `DECISIONS.md` (they are the review agenda).
+2. Confirm the recorded closures of O-01 … O-06 (`DECISIONS.md`: D-025 for O-05, D-026…D-030 for the rest). No
+   open decision remains, so this is a consistency check rather than a discussion.
 3. Create the skeleton; ensure `python -m resmon --help` lists the commands with stubs that exit 0.
 4. Add `config.example.toml` and confirm the default values match P-01…P-32 exactly.
 5. Configure ruff (`line-length = 100`, target py311) and pytest (`testpaths = tests`).
@@ -92,7 +94,8 @@ reordered**: skipping storage to reach the charts is exactly the failure this pl
 - [ ] `pytest` collects successfully (0 tests allowed at this point).
 - [ ] `ruff check .` and `ruff format --check .` pass.
 - [ ] `config.example.toml` values equal P-01…P-32.
-- [ ] O-01 … O-06 each have a decision or an explicit deferral with an owner and a deadline phase.
+- [ ] O-01 … O-06 are each recorded as closed with a decision ID; the specification (§13), this plan, and
+      `DECISIONS.md` agree on the resolution.
 
 **Read before starting:** `PROJECT_SPECIFICATION.md`, `TECH_STACK.md`, `DECISIONS.md`.
 **Update after:** `README.md` (status), `CHANGELOG.md`.
@@ -140,7 +143,8 @@ observable without any database or web layer.
 - [ ] Injected counter reset → rate `0.0` + `counter_reset` logged, never a negative or absurd rate (T-RATE-03).
 - [ ] Simulated 5-minute gap → `is_gap = true`, rates `null` (T-RATE-04, AC-07).
 - [ ] Simulated `NotImplementedError` for disk I/O → `availability.disk_io = "unsupported"`, other metrics intact (T-MET-04, AC-08 precondition).
-- [ ] Overhead ≤ 1.0 % of one core at 1 s intervals (T-PERF-01, NFR-01) — measured, value recorded.
+- [ ] Overhead ≤ 1.0 % of one core at the **default 5 s** interval, and measured again at 1 s (T-PERF-01,
+      NFR-01) — measured, value recorded.
 - [ ] 100 % test pass for `test_rates.py` and `test_metrics.py`; no test uses real `sleep` (NFR-13).
 - [ ] `resmon probe --json` output uses the same field names as the API `Sample` (prevents two vocabularies).
 
@@ -186,13 +190,15 @@ proceeding. Windows timer granularity (L-02) → measure, do not assume.
 
 **Completion criteria**
 
-- [ ] A 10-minute `resmon collect` run produces ≈600 rows with monotonically increasing `ts_ms` (AC-01, T-COL-01).
+- [ ] A 10-minute `resmon collect` run produces ≈120 rows at the default 5 s interval (≈600 if run at 1 s), with
+      monotonically increasing `ts_ms` (AC-01, T-COL-01).
 - [ ] `resmon db stats` reports row counts, size, oldest/newest timestamps, and gaps.
-- [ ] Throughput measured: file growth extrapolates under NFR-06's 150 MB at 7 days; the estimate table is
-      corrected if it does not.
+- [ ] Throughput measured at both intervals: file growth extrapolates under NFR-06's **40 MB** at 7 days with the
+      5 s default, and under **150 MB** at 1 s; the estimate table is corrected if it does not.
 - [ ] `taskkill /F` during a run leaves a database that opens cleanly with no failed `quick_check` (T-DB-03, AC-06).
 - [ ] Pruning deletes old samples and old **closed** events while keeping open ones (T-DB-05, AC-09).
-- [ ] Stop for ≥ 5 s and restart → gap rows with `is_gap = 1`, `null` rates, and a repaired run record (T-COL-03).
+- [ ] Stop for longer than 3 × interval (≥15 s at the default) and restart → gap rows with `is_gap = 1`,
+      `null` rates, and a repaired run record (T-COL-03, AC-07).
 - [ ] A second `resmon collect` against the same database exits with a clear message instead of sampling
       alongside the first (T-ROB-04, E-09).
 - [ ] Repository query tests pass, including bucketed averages respecting `null` (T-REPO-01…03).
@@ -230,14 +236,18 @@ estimate wrong (NFR-06) → corrected, not ignored.
 2. Implement the z-score with the current sample **excluded** from the window and the `sd_floor` guard (§6.1).
 3. Implement inclusive comparison and the clear margins, then test the oscillation case (E-11).
 4. Implement episode persistence with `WHERE ended_at_ms IS NULL` idempotent close and the partial unique index.
-5. Calibrate per `ANOMALY_DETECTION.md` §9 using the load generator; record final thresholds in `DECISIONS.md`
-   (closing O-03).
+5. Calibrate per `ANOMALY_DETECTION.md` §9 using the load generator, including the bytes-÷-seconds arithmetic that
+   shows whether a given load can cross a threshold at all; record the final thresholds and that arithmetic in
+   `DECISIONS.md` (D-014).
 6. Implement startup repair of open episodes.
 
 **Completion criteria**
 
-- [ ] A 60 s CPU saturation produces exactly **one** episode, `critical`, opening within ~3 s and closing
-      within ~5 s after the load stops (AC-05, T-ANOM-02).
+- [ ] A sustained CPU saturation produces exactly **one** episode, `critical`, opening about 3 × interval
+      (15 s at the default) after the load starts and closing about 5 × interval (25 s) after it stops
+      (AC-05, T-ANOM-02).
+- [ ] All four static rules and the CPU z-score rule fire on deterministic synthetic sequences with unit-correct
+      thresholds (T-ANOM-02/04/12, D-028); a live natural anomaly is not required for the gate.
 - [ ] Values oscillating ±1 around the threshold produce at most one episode (no flapping) (T-ANOM-03).
 - [ ] 300 samples of idle data followed by a 20-sample spike produce one `zscore` episode whose `detail`
       contains `z`, `mean`, `stddev`, and `samples_in_window` (T-ANOM-04).
@@ -335,7 +345,8 @@ handler to `anyio.to_thread.run_sync`, then re-measure.
 
 **Completion criteria**
 
-- [ ] Four live charts update without reload; the newest value is ≤ 1.5 × refresh old at p95 (AC-03, NFR-03).
+- [ ] Four live charts update without reload; the newest value is ≤ 1.5 × max(refresh, sampling interval) old at
+      p95 — 7.5 s at the defaults (AC-03, NFR-03).
 - [ ] Window switching loads stored history that predates the current process (AC-04).
 - [ ] Injected CPU load shows banner + band + one list row referencing the same event id (AC-05, FR-15).
 - [ ] Null disk I/O renders "unavailable" with the reason; other panels unaffected (AC-08, FR-16).
@@ -364,8 +375,8 @@ phase's criteria are the guard. Chart performance with 1200 points (R-05) → me
 
 | Item | Work | Extra risk | Acceptance |
 |---|---|---|---|
-| OE-01 Top processes | `psutil.process_iter` snapshot with 1 s TTL, normalized percent, top 5 by CPU and RSS, in `/health` or a new `/processes`; a small dashboard table | Cost and `AccessDenied` (L-08) | Stays within NFR-01; protected processes skipped, not fatal |
-| OE-02 Export | `resmon db export --from --to --format csv` (reuse the series query) | Low | CSV column units match the docs; row count matches the API |
+| OE-01 Top processes | CPU and RSS only (D-027) — `psutil.process_iter` snapshot with 1 s TTL, normalized percent, top 5 by CPU and RSS, in `/health` or a new `/processes`; a small dashboard table. Per-process disk/network attribution stays out of scope (L-07) | Cost and `AccessDenied` (L-08) | Stays within NFR-01; no elevation required; inaccessible or vanished processes skipped, never fatal; core requirements pass with the feature absent |
+| OE-02 Export | `resmon db export --from --to --format csv` reusing the series query (D-029) | Low | Bounded range required; headers include timestamp, metric, value, unit; `null` exported as an empty field consistently; large exports do not block the collector or API; invalid ranges rejected |
 | OE-03 Per-core CPU | New column via migration v2 + small-multiples chart | Chart clutter, payload size | Migration keeps old rows `NULL`; chart optional to view |
 | OE-04 Per-interface network | New `net_interfaces` JSON column or secondary table | Payload growth | Documented that it can double-count VPN traffic |
 | OE-05 Alert delivery | Threshold-only desktop/webhook notification | Outbound network, secrets (NFR-10 conflict) | Must be disabled by default and off for the demo |

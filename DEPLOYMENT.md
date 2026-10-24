@@ -25,7 +25,7 @@ local application.
 | Python | **3.11, 3.12, or 3.13** (`>=3.11,<3.14`). Reference environment: 3.13.5 |
 | pip | Bundled with CPython (`python -m pip --version` works) |
 | Shell | Git Bash on Windows (documented), POSIX shell on Linux/macOS |
-| Disk | ~50 MB for the virtualenv and dependencies; plus the database (~85 MB at 7 days, NFR-06) |
+| Disk | ~50 MB for the virtualenv and dependencies; plus the database (~17 MB at 7 days at the default 5 s interval, ≈85 MB at 1 s — NFR-06) |
 | Elevation | **None** — no administrator/root rights needed for any required metric (NFR-09) |
 | Network | Only during installation. **Runtime needs no internet access** (NFR-10) |
 | Browser | Chrome/Edge 120+ or Firefox 120+ for the dashboard |
@@ -96,7 +96,7 @@ Copying it is the recommended way to make the settings visible and editable.
 
 ```toml
 [collector]
-interval_ms = 1000            # P-01, allowed 500..10000
+interval_ms = 5000            # P-01 default 5 s (D-026); allowed 500..10000; 1000 for demos
 gap_factor = 3                # P-11: dt > factor x interval => gap
 disk_space_path = ""          # P-31: empty = volume containing the database
 
@@ -112,7 +112,7 @@ runs = 90                     # P-08
 [api]
 host = "127.0.0.1"            # P-03
 port = 8000                   # P-03
-ui_refresh_ms = 1000          # P-04
+ui_refresh_ms = 5000          # P-04; effective poll rate = max(this, interval_ms)
 max_points = 1200             # P-10
 docs_enabled = true           # /docs and /openapi.json
 expose_processes = false      # reserved for OE-01; no effect in v1
@@ -251,7 +251,7 @@ system-resource-monitor/
 - Rotating file handler, 5 files × 2 MiB, at `logs/resmon.log`; console at INFO, file at the configured level.
 - One line per startup with versions, config, and platform; one line per shutdown with totals.
 - **Rate limiting is mandatory** for repeated conditions: a metric that fails every second logs once per
-  transition plus an aggregate count, not 86 400 lines per day (`RESOURCE_COLLECTION.md` RC-10).
+  transition plus an aggregate count, not tens of thousands of lines per day (`RESOURCE_COLLECTION.md` RC-10).
 - Expected WARN messages that are *not* errors: `disk_io unsupported on this platform` (macOS),
   `collection_gap duration=…`, `counter_reset metric=…`, `sample_skipped duplicate_timestamp`.
 
@@ -407,7 +407,7 @@ The supported, tested deployment is a native process on the monitored machine.
 | `UnicodeEncodeError` in the console (Windows, non-UTF-8 code page) | Legacy console encoding | `PYTHONIOENCODING=utf-8 python -m resmon run`, or use Windows Terminal; CLI output avoids box-drawing characters for this reason |
 | First CPU value looks wrong / stuck at 0 | Priming was skipped or the interval is below 500 ms | Confirm `interval_ms >= 500`; report as a defect if priming is not applied (L-01) |
 | CPU far higher than Task Manager | Different normalization (all logical CPUs vs. per-core) or different sampling windows | Read `RESOURCE_COLLECTION.md` §8.3; compare 30 s averages (T-ACC-03) |
-| No anomalies ever appear | Thresholds above this machine's normal load, or z-score still warming up | Calibrate (`ANOMALY_DETECTION.md` §9); check `resmon db stats` baseline; verify with `scripts/generate_load.py` |
+| No anomalies ever appear | Thresholds above this machine's normal load, or z-score still warming up (it cannot fire before 60 samples ≈ 5 min at the default, and the baseline is not full until 300 samples ≈ 25 min) | Calibrate (`ANOMALY_DETECTION.md` §9); check `resmon db stats` baseline; verify with `scripts/generate_load.py` |
 | Firewall prompt on first run | Windows Defender Firewall sees the listening socket | Allow on loopback only, or bind to `127.0.0.1` explicitly (default) |
 | App uses more disk than expected | Retention lowered? Pruning failing? WAL grown? | `resmon db stats`; check logs for prune errors; `db prune --vacuum` offline |
 
@@ -420,7 +420,7 @@ The supported, tested deployment is a native process on the monitored machine.
 - [ ] `config.toml` present; thresholds calibrated (`ANOMALY_DETECTION.md` §9, recorded in `DECISIONS.md`)
 - [ ] `resmon db init` succeeds; `resmon db check` reports ok
 - [ ] `resmon run` serves the dashboard at the expected port
-- [ ] One baseline session recorded (≥ 10 minutes) for the report
+- [ ] One baseline session recorded (≥ 30 minutes at the default interval, so the z-score window is full)
 - [ ] Demo load script runs and produces exactly one CPU episode
 - [ ] Database backed up to an external location
 - [ ] Browser zoom at 100 %; projector resolution checked (the layout collapses below 900 px)

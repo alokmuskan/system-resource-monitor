@@ -97,9 +97,9 @@ Task Manager and psutil sample on different cadences, so a small difference is e
 
 | ID | Case | Expected |
 |---|---|---|
-| T-COL-01 | `resmon collect` for 60 s at 1000 ms with a fake clock advanced by the test | ≈60 rows, strictly increasing `ts_ms`, `interval_ms ≈ 1000` (AC-01) |
+| T-COL-01 | Runner driven by a fake clock: 12 ticks at 5000 ms, then the same with 60 ticks at 1000 ms | 12 rows (60), strictly increasing `ts_ms`, `interval_ms` equal to the driven delta within ±1 ms (AC-01) |
 | T-COL-02 | First stored sample after priming | `cpu_percent` is not the discarded priming `0.0`; disk/net rates `None` (L-01, RC-07) |
-| T-COL-03 | Stop for ≥ 5 s then resume | First row after restart has `is_gap = 1` and `null` rates; no spike (AC-07) |
+| T-COL-03 | Stop for longer than 3 × interval (≥15 s at the default; note that a 5 s stop is **not** a gap at 5 s sampling) then resume | First row after restart has `is_gap = 1` and `null` rates; no spike (AC-07) |
 | T-COL-04 | Run record lifecycle | One `collector_runs` row per start with versions and interval; closed on graceful stop with `exit_reason` |
 | T-COL-05 | Overhead accounting | Logged rolling overhead appears every 60 samples; value is plausible (0–50 ms) |
 | T-COL-06 | Graceful stop | Thread stops within one interval; buffer flushed; run row closed; no exception traceback |
@@ -113,7 +113,7 @@ Task Manager and psutil sample on different cadences, so a small difference is e
 | T-DB-01 | Fresh DB init | `user_version = 1`; three tables; the partial unique index exists |
 | T-DB-02 | Migration path | A v1 DB opens with newer code: additive column added, old rows `NULL`, `user_version` bumped; a **newer** `user_version` refuses to start |
 | T-DB-03 | `taskkill /F` mid-write, then reopen | `quick_check` ok; committed rows present; collector restarts (NFR-08, AC-06) |
-| T-DB-04 | 10-minute run growth | Measured bytes/row extrapolates under 150 MB at 7 days; `DATABASE_DESIGN.md` §8 updated with the real number (NFR-06) |
+| T-DB-04 | 10-minute run growth at the 5 s default and at 1 s | Measured bytes/row extrapolates under **40 MB** at 7 days at the default and under **150 MB** at 1 s; `DATABASE_DESIGN.md` §8 updated with both numbers (NFR-06) |
 | T-DB-05 | Prune with samples/events/runs older than retention | Old samples and **closed** events deleted; open events and recent rows survive (AC-09) |
 | T-DB-06 | Duplicate open episode insert (same rule+metric) | `IntegrityError` from `uq_events_open`; detector logs and re-syncs; only one open row remains (FR-11) |
 | T-DB-07 | Startup repair | Orphan run closed with `shutdown_unknown` and `ended_at_ms = MAX(samples.ts_ms)`; orphan episodes closed (FR-21) |
@@ -131,7 +131,7 @@ Task Manager and psutil sample on different cadences, so a small difference is e
 | ID | Case | Expected |
 |---|---|---|
 | T-ANOM-01 | Calibration load on all four dimensions | One episode per dimension (or documented threshold-specific subset); peaks near observed maxima |
-| T-ANOM-02 | 60 s CPU saturation above 85 % | Exactly one episode; opens after 3 breaching samples; closes after 5 clearing samples; `severity = critical` if ≥ 95 % (AC-05) |
+| T-ANOM-02 | Sustained CPU saturation above 85 % (≥ 3 intervals) | Exactly one episode; opens after 3 breaching samples (≈15 s at the default) and closes after 5 clearing samples (≈25 s); `severity = critical` if ≥ 95 % (AC-05) |
 | T-ANOM-03 | Values oscillating 84/86/84/86 % around the 85 % threshold | At most one episode; no flapping (E-11) |
 | T-ANOM-04 | 300 idle samples then 20 spike samples (z-score) | One `zscore` episode; `detail.trigger` contains `z`, `mean`, `stddev`; peak recorded |
 | T-ANOM-05 | Gap while an episode is open | Episode closed with `collector_gap`, `ended_at_ms` = last abnormal sample; z-score window cleared |
@@ -140,6 +140,7 @@ Task Manager and psutil sample on different cadences, so a small difference is e
 | T-ANOM-08 | Warmup | No z-score episode before 60 evaluated samples |
 | T-ANOM-09 | Rate-metric clear margin | A rate episode does not clear at 95 % of the threshold; clears at 79 % (20 % margin) |
 | T-ANOM-10 | `NULL` metric during an open episode | Does not close the episode and does not reset the clear counter |
+| T-ANOM-12 | Deterministic synthetic sequences for **all four** static rules (CPU, memory, disk write, net recv) | Each produces exactly one episode with the documented unit and threshold (`%`, `%`, bytes/s, bytes/s); no episode below threshold; no real system load or memory exhaustion is used (D-028) |
 
 ### 2.6 API contract — `T-API`
 
@@ -177,7 +178,7 @@ Task Manager and psutil sample on different cadences, so a small difference is e
 | T-UI-12 | Accessibility basics | Tab reaches all controls; each canvas has an `aria-label` and a text summary element |
 | T-UI-13 | Collector stopped (`resmon serve`) | Grey status dot and "collector not running — showing stored history"; no amber/red alarm styling and no banner; window switching still loads history |
 | T-E2E-01 | Offline operation | With networking disabled (adapter off), the dashboard still loads and updates from localhost; no external requests (NFR-10) |
-| T-E2E-02 | Freshness | With 1 s refresh, the newest displayed point is ≤ 1.5 s old at p95 over 60 s (NFR-03, AC-03) |
+| T-E2E-02 | Freshness | At the defaults (5 s sampling, 5 s refresh) the newest displayed point is ≤ 7.5 s old at p95 over 5 min, i.e. ≤ 1.5 × max(refresh, interval); repeat at a 1 s interval (NFR-03, AC-03) |
 | T-E2E-03 | History survives restart | Stop app, restart, select 1 h → rows written before the restart are displayed (AC-04) |
 | T-E2E-04 | Idle resource cost | App running but idle: total process CPU ≤ 2 % of one core on the reference machine (collector + server) |
 | T-E2E-05 | Multiple tabs | Two tabs polling simultaneously cause no errors and no duplicate collection |
@@ -186,10 +187,10 @@ Task Manager and psutil sample on different cadences, so a small difference is e
 
 | ID | Case | Expected |
 |---|---|---|
-| T-PERF-01 | Collector overhead in `collect` mode, 10 min | Mean cycle CPU ≤ 1.0 % of one core at 1 s (NFR-01); value recorded |
-| T-PERF-02 | API latency, 1 h window @1 Hz, 20 requests | p95 ≤ 150 ms (NFR-04) |
+| T-PERF-01 | Collector overhead in `collect` mode at the 5 s default and at 1 s | Mean cycle CPU ≤ 1.0 % of one core at both intervals (NFR-01); both values recorded |
+| T-PERF-02 | API latency, 1 h window at 1 s (3600 rows; 720 at the default), 20 requests | p95 ≤ 150 ms (NFR-04) |
 | T-PERF-03 | Client update cost | Main-thread update < 30 ms for 1200 points on the reference machine |
-| T-START-01 | First sample after start | Available within 3 s (NFR-05) |
+| T-START-01 | First sample after start | Available within one interval + 1 s (≈6 s at the default, ≤3 s at 1 s) (NFR-05) |
 | T-ROB-01 | Inject a psutil exception for one metric | Sample still stored; other metrics correct; loop continues; log rate-limited (NFR-07) |
 | T-SETUP-01 | Clean-environment setup following `README.md` | Works in ≤ 10 min; no missing step (AC-10) |
 | T-ROB-02 | Database file locked by another process | `busy_timeout` honoured; on failure the sample is skipped and counted; app does not crash (E-07) |
@@ -207,6 +208,16 @@ Task Manager and psutil sample on different cadences, so a small difference is e
 Simulating macOS on Windows is explicitly allowed for T-PLAT-02: the fake source raises `NotImplementedError`
 for `disk_io_counters`, which is the same code path a real Mac takes.
 
+### 2.10 Optional-feature cases (run only if the feature is implemented)
+
+These are gated: the core project must pass without them (D-027, D-029). If the feature is not built, the row
+stays `not implemented` in `README.md` and no result is recorded.
+
+| ID | Case | Expected |
+|---|---|---|
+| T-PROC-01 | OE-01: process list where one process raises `AccessDenied` and another exits mid-enumeration | Inaccessible and vanished processes are skipped, the list is still returned, the sampler is unaffected, and no elevation is requested (L-08, D-027) |
+| T-EXP-01 | OE-02: CSV export of a bounded range | Headers include timestamp, metric, value and unit; timestamps are ISO-8601 UTC agreeing with `ts_ms`; `null` becomes a consistent empty field; an empty range yields a header-only file; `from >= to` is rejected; the collector keeps sampling during the export (D-029) |
+
 ---
 
 ## 3. Test design details worth stating
@@ -220,7 +231,8 @@ clock.advance_ms(1000)
 runner.tick_once()          # no sleeping
 ```
 
-Tests that would need "1 minute of data" build 60 synthetic ticks; they never wait a minute.
+Tests that would need "one minute of data" build the ticks they need — 60 at a 1 s interval, 12 at the 5 s
+default — and never wait.
 
 ### 3.2 Synthetic load (manual/system tests)
 
@@ -318,7 +330,7 @@ Filled in during Phases 1–7. Format: one row per case, with the evidence locat
 | T-ACC-01…03 | 1–3 | — | | |
 | T-DB-01…09 | 2 | — | | |
 | T-REPO-01…06 | 2 | — | | |
-| T-ANOM-01…10 | 3 | — | | |
+| T-ANOM-01…12 | 3 | — | | |
 | T-API-01…13 | 4 | — | | |
 | T-UI-01…13 | 5 | — | | |
 | T-E2E-01…05 | 5–7 | — | | |
@@ -327,15 +339,16 @@ Filled in during Phases 1–7. Format: one row per case, with the evidence locat
 | T-ROB-01…04 | 2–7 | — | | |
 | T-SETUP-01 | 7 | — | | |
 | T-PLAT-01…03 | 1/5 | — | | |
+| T-PROC-01, T-EXP-01 | 6 | — | | Gated on OE-01 / OE-02 being implemented |
 
 **Recorded measurements (must be filled with real values, not plans):**
 
 | Metric | Target | Measured | Date |
 |---|---|---|---|
 | Collector overhead (T-PERF-01) | ≤ 1.0 % of one core | — | — |
-| DB growth per day (T-DB-04) | < 150 MB at 7 days | — | — |
+| DB growth (T-DB-04) | < 40 MB at 7 days at the default; < 150 MB at 1 s | — | — |
 | API p95, 1 h window (T-PERF-02) | ≤ 150 ms | — | — |
-| First sample (T-START-01) | ≤ 3 s | — | — |
+| First sample (T-START-01) | ≤ one interval + 1 s (≈6 s at the default) | — | — |
 | UI freshness p95 (T-E2E-02) | ≤ 1.5 × refresh | — | — |
 | Idle app CPU (T-E2E-04) | ≤ 2 % of one core | — | — |
 
@@ -345,7 +358,7 @@ Filled in during Phases 1–7. Format: one row per case, with the evidence locat
 
 | AC (specification §8) | Cases |
 |---|---|
-| AC-01 rows at ~1 Hz, monotonic `ts_ms` | T-COL-01, T-COL-08, T-REPO-01 |
+| AC-01 rows at the configured interval, monotonic `ts_ms` | T-COL-01, T-COL-08, T-REPO-01 |
 | AC-02 plausible/accurate values | T-ACC-01, T-ACC-02, T-ACC-03, T-MET-01…03 |
 | AC-03 live charts update, freshness | T-E2E-02, T-UI-01 |
 | AC-04 history survives restart | T-E2E-03, T-UI-10 |

@@ -71,6 +71,10 @@ Rules that follow from the table:
 - Disk space (`disk_space_*`) is **not** an anomaly metric in v1: it is context, and a "disk nearly full"
   alert is a capacity rule with different semantics (no rates, no z-score). Recorded as a non-goal, not
   forgotten.
+- Disk and network limits are **throughput** thresholds. They flag unusually high measured bytes/s; they do not
+  claim hardware saturation, link capacity, or user-visible slowness. A 20 MiB/s write on a fast NVMe device is
+  harmless, and a saturated slow link may look fine. The rule is "more I/O than we decided to expect", expressed
+  in bytes/s so the claim is auditable — and the report must say exactly that rather than "the disk is failing".
 
 ---
 
@@ -122,9 +126,10 @@ stateDiagram-v2
     Normal --> [*] : collector stopped with no open episode
 ```
 
-Note the asymmetry: **triggering needs 3 consecutive samples** (at 1 Hz ≈ 3 s), **clearing needs 5** (≈ 5 s)
-plus a margin. That asymmetry is the hysteresis that prevents the alert-flapping that a naive
-`if value > threshold` produces on a CPU hovering at 85 %.
+Note the asymmetry: **triggering needs 3 consecutive samples** (15 s at the 5 s default, 3 s at 1 s),
+**clearing needs 5** (25 s at the default, 5 s at 1 s) plus a margin. That asymmetry is the hysteresis that
+prevents the alert-flapping a naive `if value > threshold` produces on a CPU hovering at 85 %. It also sets the
+detection timescale: with 5 s sampling, an excursion shorter than ~15 s cannot become an episode (see §10).
 
 ### 4.1 Parameters in force (P-12 … P-26, P-32)
 
@@ -219,13 +224,13 @@ Design decisions embedded here, each of which matters:
 5. **`x >= floor` (P-32) prevents meaningless alerts.** On a laptop idling at 3 % CPU ± 0.4, a jump to 25 %
    has z ≈ 55 but is not an incident. With the floor at 25 % it is also not reported. This single guard does
    more for usability than any tuning of `k`.
-6. **Warmup is real.** No z-score episode can fire until 60 evaluated samples exist (≈ 1 min at 1 Hz);
-   `threshold_value` statistics stabilize only after the full 300 (≈ 5 min, P-25). Warmup is **not shown in the
+6. **Warmup is real.** No z-score episode can fire until 60 evaluated samples exist (≈5 min at the 5 s default,
+   1 min at 1 s); `threshold_value` statistics stabilize only after the full 300 (≈25 min at the default, 5 min
+   at 1 s — P-25). This is why the calibration run in §9 idles for 30 minutes. Warmup is **not shown in the
    dashboard in v1** (D-022): the fill level lives in the detector, and the API deliberately has no route into
    collector memory, so a `serve`-only process could not report it honestly. `resmon db stats` reports the
    sample count available for each metric, which is what calibration actually needs.
-7. **`W` counts samples, not seconds.** At P-01 = 1 s the window is 5 minutes; at 5 s intervals it is
-   25 minutes. This is a documented consequence of keeping the implementation independent of clock drift and
+7. **`W` counts samples, not seconds.** At the 5 s default the window is 25 minutes; at 1 s it is 5 minutes. This is a documented consequence of keeping the implementation independent of clock drift and
    gaps. If a different interval is used, `W` should be scaled (`W = 300 × 1000 / interval_ms`) — documented
    in the config file comments, not silently re-derived.
 
@@ -265,7 +270,7 @@ report must explain the trade-off rather than present z-scores as more "advanced
 
 Write cost: one `INSERT` per episode, rare monotonic `UPDATE`s for peak/severity while it rises, and one final
 `UPDATE` on close. A steady abnormal period (e.g. CPU pinned at 99 % for a minute) writes **nothing** after the
-first peak row, so the 1 Hz path stays predictable.
+first peak row, so the sampling path stays predictable.
 
 ---
 
@@ -312,7 +317,7 @@ recorded in `DECISIONS.md` (closing O-03) — not left as guesses.
 
 | Step | Action | Record |
 |---|---|---|
-| 1 | Run `resmon run` idle for 10 min | Baseline mean/σ per metric (`resmon db stats --window 10m`) |
+| 1 | Run `resmon run` idle for **30 min** at the default interval (fills the 300-sample z-window; 10 min at 1 s) | Baseline mean/σ per metric (`resmon db stats --window 30m`) |
 | 2 | `python scripts/generate_load.py --cpu 100 --seconds 60` | Observed CPU %, one episode, correct start/end |
 | 3 | `--memory 1024 --seconds 60` (allocate 1 GiB) | Observed RAM %, duration, episode |
 | 4 | `--disk 512 --seconds 30` (write 512 MiB) | Disk write MiB/s vs. bytes written ÷ seconds (NFR-02 accuracy) |
@@ -320,12 +325,25 @@ recorded in `DECISIONS.md` (closing O-03) — not left as guesses.
 | 6 | Compare with Task Manager / `typeperf` | Any discrepancy > 10 % is investigated before calibration is considered done |
 | 7 | Adjust P-12…P-17 in `config.toml` so a deliberately heavy demo load fires but normal use does not | Final values + rationale in `DECISIONS.md` (D-014) |
 
+**Check the arithmetic before expecting an alert.** A step's average rate is simply bytes ÷ seconds, and the
+default limits are not small: 512 MiB over 30 s ≈ **17 MiB/s**, which is *below* the 20 MiB/s write limit, and
+50 MiB over 20 s ≈ **2.5 MiB/s**, below the 5 MiB/s network limit. Allocating 1 GiB on a 16 GiB machine moves
+utilization by only ~6 points, so it cannot approach a 90 % limit. A calibration run that does not breach is
+still useful — it validates the measured values against an independent reference — but if an episode is wanted,
+either generate load faster (`--disk 512 --seconds 15` ≈ 34 MiB/s) or lower the threshold to a rate this machine
+can actually reach. Doing that arithmetic *is* the calibration; discovering it during the demo is risk R-02.
+
 `scripts/generate_load.py` is a **test/demo** utility, not part of the application: it burns CPU in worker
 threads, allocates and touches memory, writes a temporary file, and transfers bytes over loopback. It must
 stop cleanly on `Ctrl-C` and leave no large files behind.
 
 Expected outcomes to assert (T-ANOM-02/04): exactly **one** episode per injected load (not dozens), opening
-within ~3 s of load start and closing within ~5 s of load end, with `peak_value` near the observed maximum.
+within ~3 × interval of load start and closing within ~5 × interval of load end (15 s / 25 s at the default),
+with `peak_value` near the observed maximum.
+
+The load generator exists for **calibration and a live demo**, not as proof. Correctness evidence comes from the
+deterministic synthetic sequences (T-ANOM-02/04/12) required by D-028 — they can be run anywhere, they cannot be
+spoiled by a busy laptop, and they never exhaust the machine's memory or network to produce an alert.
 
 ---
 
@@ -340,6 +358,7 @@ within ~3 s of load start and closing within ~5 s of load end, with `peak_value`
 | Sustained-load bias | A machine that has been at 95 % for 10 minutes has a 95 % baseline | Static threshold still fires — the two families are complementary |
 | False positives on legitimate bursts | A game or compile spikes CPU/disk | Severity `warning`; hysteresis; the report presents it as tuning, not as failure |
 | Not a security or root-cause tool | Detects resource shape, not cause | Out of scope; explicitly stated |
+| The sampling interval sets the detection timescale | At the 5 s default an episode needs ≥ 15 s above the limit and ≥ 25 s below the margin to clear, so a 10 s burst is invisible by design | Documented; switch to 1 s sampling when studying short bursts, and never quote a 1 s result as if it came from the default |
 | No alert delivery | Nobody is notified when the tab is closed | Out of scope; OE-05 optional |
 | `disk_space` not covered | A filling disk is not announced | Displayed as a KPI with a visual threshold; capacity alerting is a documented non-goal |
 

@@ -24,8 +24,8 @@ sleeps.
 | Implementation plan | Phased with completion criteria (`IMPLEMENTATION_PLAN.md`) |
 | Test plan | Case catalogue written, no case executed (`TESTING_PLAN.md`) |
 | Application code | **Not started** (`resmon/` does not exist yet) |
-| Open decisions | 5, listed in `DECISIONS.md` (O-01…O-04, O-06) |
-| Documentation audit | Complete; findings and corrections recorded below and in `CHANGELOG.md` |
+| Open decisions | **None** — all six (O-01…O-06) closed as D-025…D-030. Only D-014's threshold calibration is `Pending`, because it needs measurement in Phase 3 |
+| Documentation audit | Complete; findings, corrections, and decision resolutions recorded in `CHANGELOG.md` |
 
 The next step is **Phase 1 — collection core**, once the audit findings are approved.
 
@@ -41,13 +41,13 @@ The next step is **Phase 1 — collection core**, once the audit findings are ap
 | Notice | Static thresholds and a rolling z-score, producing episodes with start, end, peak, severity, and the rule that fired |
 | Degrade honestly | A metric the platform cannot provide is shown as "unavailable" with a reason — never as `0` |
 
-Defaults: sample every **1 s**, keep raw samples **7 days**, serve on **http://127.0.0.1:8000**. All values are
-configurable (`config.example.toml` documents every key).
+Defaults: sample every **5 s** (1 s is supported for controlled demonstrations), keep raw samples **7 days**,
+serve on **http://127.0.0.1:8000**. All values are configurable (`config.example.toml` documents every key).
 
 Minimal architecture (full version in `SYSTEM_ARCHITECTURE.md`):
 
 ```
-OS counters ──▶ collector thread (psutil, 1 Hz) ──▶ SQLite (WAL: samples, anomaly_events, collector_runs)
+OS counters ──▶ collector thread (psutil, 5 s default) ──▶ SQLite (WAL: samples, anomaly_events, collector_runs)
                                                       ▲
                                     FastAPI (read-only /api/v1) ──▶ browser dashboard (Chart.js)
 ```
@@ -63,7 +63,7 @@ OS counters ──▶ collector thread (psutil, 1 Hz) ──▶ SQLite (WAL: sam
 | Storage | SQLite (stdlib, WAL) | Durable history, zero install, SQL for ranges and bucketing |
 | API | FastAPI + Uvicorn | Typed contract, generated OpenAPI, in-process tests |
 | UI | HTML/CSS/ES2020 + Chart.js 4 (vendored) | No build step, works offline, readable source |
-| Update transport | HTTP polling (1 s default) | Stateless, resumable, one path for live and history |
+| Update transport | HTTP polling (5 s default, matching sampling) | Stateless, resumable, one path for live and history |
 
 Runtime dependencies: `psutil`, `fastapi`, `uvicorn`. No Node.js, no database server, no cloud service. Full
 comparison and rejected alternatives: `TECH_STACK.md`.
@@ -148,13 +148,13 @@ Start with the specification; it wins every disagreement.
 
 | Convention | Value |
 |---|---|
-| Sampling interval | 1000 ms (allowed 500–10000 ms) |
+| Sampling interval | **5000 ms** default; 1000 ms for demonstrations (allowed 500–10000 ms) |
 | Timestamps | Epoch **milliseconds, UTC**; displayed in local time |
 | Stored units | Percent for CPU, **bytes** for memory/disk space, **bytes/s** for I/O |
 | Displayed units | Percent, binary `GiB`/`MiB`, `MiB/s` |
 | Missing data | `NULL`/`null`/"unavailable" — never `0` |
 | Retention | Samples 7 days; anomaly events and run records 90 days |
-| Anomaly triggers | CPU 85 %, RAM 90 %, disk 20 MiB/s, network 5 MiB/s sustained 3 samples; z-score ≥ 3 over 5 min |
+| Anomaly triggers | CPU 85 %, RAM 90 %, disk 20 MiB/s, network 5 MiB/s sustained 3 samples (15 s at the default); CPU z-score ≥ 3 against a 300-sample baseline (25 min to fill) |
 | Series cap | 1200 points per chart (server-side bucketing) |
 
 All of these are explained in context in the specification; the defaults above are not tunable by the UI.
@@ -180,7 +180,7 @@ Known platform limitations (each with a defined behavior): `PROJECT_SPECIFICATIO
 |---|---|---|
 | 0 | Documentation and scaffolding | Docs consistent; CLI skeleton; lint clean |
 | 1 | Collection core (`probe`) | Correct units, gap/reset handling, overhead ≤ 1 % of one core |
-| 2 | Historical storage | 1 Hz rows, kill-safe, bounded growth, retention works |
+| 2 | Historical storage | Rows at the configured interval, kill-safe, bounded growth, retention works |
 | 3 | Anomaly detection | One injected overload → exactly one auditable episode |
 | 4 | HTTP API | Contract + latency tests pass |
 | 5 | Dashboard | Live charts, history windows, anomaly bands, honest degraded states |
@@ -204,8 +204,11 @@ Details and per-phase completion criteria: `IMPLEMENTATION_PLAN.md`.
 
 ## License
 
-Not yet chosen (open decision O-06). Until then, treat the repository as "all rights reserved" for course
-submission purposes.
+**MIT** (D-030). A root-level `LICENSE` file with the standard MIT text is required; its copyright-year/holder
+line must be supplied by the project owner, so it is tracked as a Phase 0 deliverable rather than committed with
+a placeholder name. Until that file exists, treat the repository as "all rights reserved" for course submission
+purposes. Third-party components keep their own licences: psutil (BSD-3-Clause), Chart.js (MIT, vendored with
+its notice). No legal review has been performed.
 
 ## Acknowledgements
 

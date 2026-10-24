@@ -69,7 +69,7 @@ concern), authentication endpoints, per-process endpoints (OE-01), export endpoi
 {
   "ts_ms": 1792286413123,
   "ts_iso": "2026-10-25T09:20:13.123Z",
-  "interval_ms": 1001,
+  "interval_ms": 5003,
   "is_gap": false,
   "cpu_percent": 57.5,
   "mem_total_bytes": 17045676032,
@@ -208,10 +208,10 @@ which is the opposite of what a monitoring UI needs.)
   "collector": {
     "state": "running",
     "run_id": 7,
-    "interval_ms": 1000,
+    "interval_ms": 5000,
     "last_sample_ts_ms": 1792286413123,
-    "last_sample_age_ms": 640,
-    "samples_written": 3120,
+    "last_sample_age_ms": 2140,
+    "samples_written": 624,
     "samples_skipped": 0,
     "write_errors": 0,
     "metric_errors": 0
@@ -309,11 +309,11 @@ Response `200`:
   "from_ms": 1792286113000,
   "to_ms": 1792286413000,
   "requested_bucket_ms": 0,
-  "bucket_applied_ms": 1000,
+  "bucket_applied_ms": 5000,
   "max_points": 1200,
-  "point_count": 300,
+  "point_count": 60,
   "retention_limited": false,
-  "interval_ms": 1000,
+  "interval_ms": 5000,
   "points": [
     {
       "ts_ms": 1792286113000,
@@ -413,16 +413,16 @@ supporting read; NFR-04).
 {
   "from_ms": 1792282813000,
   "to_ms": 1792286413000,
-  "sample_count": 3600,
+  "sample_count": 720,
   "gap_count": 0,
   "open_events": 1,
   "metrics": {
-    "cpu":     { "min": 3.1,  "avg": 42.7, "max": 98.2, "p95": 91.4, "unit": "percent", "samples": 3600 },
-    "memory":  { "min": 44.0, "avg": 57.1, "max": 88.9, "p95": 71.2, "unit": "percent", "samples": 3600 },
-    "disk_read":  { "min": 0.0, "avg": 210133.0, "max": 9200000.0, "p95": 4100000.0, "unit": "bytes_per_second", "samples": 3600 },
-    "disk_write": { "min": 0.0, "avg": 1048576.0, "max": 21000000.0, "p95": 12000000.0, "unit": "bytes_per_second", "samples": 3600 },
-    "net_sent":   { "min": 0.0, "avg": 90000.0, "max": 5200000.0, "p95": 1200000.0, "unit": "bytes_per_second", "samples": 3600 },
-    "net_recv":   { "min": 0.0, "avg": 240000.0, "max": 8100000.0, "p95": 2200000.0, "unit": "bytes_per_second", "samples": 3600 }
+    "cpu":     { "min": 3.1,  "avg": 42.7, "max": 98.2, "p95": 91.4, "unit": "percent", "samples": 720 },
+    "memory":  { "min": 44.0, "avg": 57.1, "max": 88.9, "p95": 71.2, "unit": "percent", "samples": 720 },
+    "disk_read":  { "min": 0.0, "avg": 210133.0, "max": 9200000.0, "p95": 4100000.0, "unit": "bytes_per_second", "samples": 720 },
+    "disk_write": { "min": 0.0, "avg": 1048576.0, "max": 21000000.0, "p95": 12000000.0, "unit": "bytes_per_second", "samples": 720 },
+    "net_sent":   { "min": 0.0, "avg": 90000.0, "max": 5200000.0, "p95": 1200000.0, "unit": "bytes_per_second", "samples": 720 },
+    "net_recv":   { "min": 0.0, "avg": 240000.0, "max": 8100000.0, "p95": 2200000.0, "unit": "bytes_per_second", "samples": 720 }
   }
 }
 ```
@@ -460,7 +460,7 @@ is acceptable for non-API paths.
 | API-05 | No endpoint returns more than `max_points` (1200) series points or 1000 events |
 | API-06 | `bucket_applied_ms >= interval_ms`, so a point is never narrower than the resolution of newly written rows. A bucket may still contain a single coarser row written under an older configuration; it is reported with `sample_count = 1`, never interpolated |
 | API-07 | Errors always use the §3.4 envelope, including framework validation failures |
-| API-08 | Response time for a 1-hour window at 1 Hz is ≤ 150 ms p95 on the reference machine (NFR-04); this is a target verified by T-PERF-02, not a promise for arbitrary machines |
+| API-08 | Response time for a 1-hour window (720 rows at the 5 s default, 3600 at 1 s) is ≤ 150 ms p95 on the reference machine (NFR-04); this is a target verified by T-PERF-02, not a promise for arbitrary machines |
 | API-09 | The live endpoints (`latest`, `open events`, `health`) read committed data only; a sample becomes visible at most one interval + flush delay after measurement (NFR-03) |
 
 ---

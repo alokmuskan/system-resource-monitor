@@ -45,6 +45,11 @@ Status values: `Accepted` · `Pending` (chosen but not yet validated by implemen
 | D-023 | Second-instance detection via the open `collector_runs` row | Accepted |
 | D-024 | Clamp `ts_ms` when the wall clock regresses | Accepted |
 | D-025 | macOS stays best-effort; no additional work (closes O-05) | Accepted |
+| D-026 | Default sampling interval 5 s, 1 s supported for demonstrations (closes O-02) | Accepted |
+| D-027 | Per-process attribution is optional, CPU and RSS only (closes O-01) | Accepted |
+| D-028 | Verification scope: four static rules plus a CPU z-score, proved deterministically (closes O-03) | Accepted |
+| D-029 | CSV export is a time-permitting enhancement (closes O-04) | Accepted |
+| D-030 | MIT License (closes O-06) | Accepted |
 
 ---
 
@@ -91,7 +96,8 @@ These are handled as explicit degraded states, not hidden.
 
 **Date.** 2026-10-25 · **Status.** Accepted
 
-**Context.** ~86 400 rows/day at 1 Hz, single writer, several local readers, zero-install requirement.
+**Context.** ~17 280 rows/day at the 5 s default (86 400 at 1 s), single writer, several local readers,
+zero-install requirement.
 
 **Options.** SQLite; PostgreSQL; InfluxDB/TimescaleDB; CSV/JSON files; DuckDB/Parquet; in-memory only.
 
@@ -117,8 +123,8 @@ Retention is application-enforced, not a database feature.
 a bounded series.
 
 **Consequences.** (+) Stateless, resumable after sleep, one code path for live and history, testable with `curl`,
-no per-client state. (−) Higher request count than push and slightly higher latency; at 1 Hz this is negligible on
-loopback. If sub-second updates are ever needed, an SSE endpoint can reuse the same serializer.
+no per-client state. (−) Higher request count than push and slightly higher latency; at the default cadence this is
+negligible on loopback. If sub-second updates are ever needed, an SSE endpoint can reuse the same serializer.
 
 **Related.** `TECH_STACK.md` §6.3, `API_SPECIFICATION.md`, `DASHBOARD_SPECIFICATION.md` §4.
 
@@ -211,7 +217,7 @@ stored.
 
 **Consequences.** (+) One insert, one query, no joins on the hot path, every row self-describing for export.
 (−) Adding a metric means a schema migration (`ALTER TABLE … ADD COLUMN`), which is additive and safe. Rollups
-would reduce query cost that is already negligible (≤ 3600 rows/hour).
+would reduce query cost that is already negligible (720 rows/hour at the default, 3600 at 1 s).
 
 **Related.** `DATABASE_DESIGN.md` §1/§3.
 
@@ -221,7 +227,7 @@ would reduce query cost that is already negligible (≤ 3600 rows/hour).
 
 **Date.** 2026-10-25 · **Status.** Accepted
 
-**Context.** A 24 h window at 1 Hz is 86 400 points — too many to draw or transfer.
+**Context.** A 24 h window is 17 280 points at the 5 s default and 86 400 at 1 s — too many to draw or transfer.
 
 **Options.** Server-side `GROUP BY` bucketing; materialized rollup tables; client-side decimation; Chart.js
 built-in decimation.
@@ -230,8 +236,8 @@ built-in decimation.
 `bucket_applied_ms`; averages ignore `NULL`; propagate `any_gap`.
 
 **Consequences.** (+) No background aggregation job, correct `NULL` handling, bounded payloads and memory.
-(−) Each request rescans the range (cheap at this scale); a `GROUP BY` over 86 400 rows costs milliseconds but is
-measurable — a revisit point if retention were extended far beyond 7 days.
+(−) Each request rescans the range (cheap at this scale); a `GROUP BY` over 86 400 rows (1 s interval) costs
+milliseconds but is measurable — a revisit point if retention were extended far beyond 7 days.
 
 **Related.** `DATABASE_DESIGN.md` §6.3, `API_SPECIFICATION.md` §4.4.
 
@@ -334,8 +340,8 @@ laptop.
 
 **Options.** Keep everything; 24 h; 7 days; 30 days.
 
-**Decision.** 7 days raw samples at 1 Hz (≈ 85 MB, estimate), 90 days for events and runs, prune hourly and at
-startup; open episodes never pruned; retention 0 disables pruning.
+**Decision.** 7 days raw samples (≈ 17 MB at the 5 s default, ≈ 85 MB at 1 s — estimates), 90 days for events
+and runs, prune hourly and at startup; open episodes never pruned; retention 0 disables pruning.
 
 **Consequences.** (+) Bounded storage with room for a multi-day report dataset. (−) A demo might want older data;
 export or a longer retention setting (costing disk) is the answer, and this is the reason O-02 remains open until
@@ -553,23 +559,157 @@ real Mac. Risk R-09 states this.
 
 ---
 
-## Open decisions (not yet decided)
+## D-026 — Default sampling interval 5 s, 1 s supported for demonstrations (closes O-02)
 
-These are the same items as `PROJECT_SPECIFICATION.md` §13; IDs must stay aligned. O-05 appears there as closed
-by D-025 and is therefore absent from this table.
+**Date.** 2026-10-25 · **Status.** Accepted
 
-| ID | Question | Proposal | Blocks | Needed by | Status |
-|---|---|---|---|---|---|
-| O-01 | Is per-process attribution required by the rubric? | Treat as optional (OE-01), Phase 6 | FR set, dashboard layout, payload size | Phase 6 | Open |
-| O-02 | Are 7-day retention and 1 Hz sampling enough for the report dataset? | Yes; revisit after learning report requirements | Storage estimate, D-015 | Phase 2 | Open |
-| O-03 | What must the demo prove about "abnormal"? | Every static rule demonstrated; z-score demonstrated on CPU | Calibration, demo script | Phase 3 | Open (calibration record in D-014) |
-| O-04 | Is CSV export needed (OE-02)? | Only if time remains after Phase 5 | Phase 6 scope | Phase 6 | Open |
-| O-06 | Which license applies? | Not chosen; course submission only | Repository metadata | Phase 0 | Open |
+**Context.** The earlier draft defaulted to a 1 s interval. At 1 s the database grows ~12 MB/day and the collector
+runs 86 400 cycles/day; the dashboard cannot usefully refresh faster than data arrives, and the course demo does
+not need sub-second resolution. O-02 asked whether 7 days at 1 Hz was the right operating point.
+
+**Options.** Keep 1 s as the default; make 5 s the default with 1 s available; go coarser (10 s).
+
+**Decision.** **5 s default** (`collector.interval_ms = 5000`), with **1 s supported** for controlled
+demonstrations and benchmarks; 7-day retention unchanged; timestamps stored in UTC and displayed locally.
+
+**Consequences.** Every time-derived value scales with the interval and all documents were updated together:
+
+| Quantity | At the 5 s default | At 1 s |
+|---|---|---|
+| Samples/day | 17 280 | 86 400 |
+| Growth at 7 days | ≈ 17 MB (NFR-06 bound 40 MB) | ≈ 85 MB (bound 150 MB) |
+| Gap threshold (3 × interval) | 15 s | 3 s |
+| Trigger / clear (3 / 5 samples) | 15 s / 25 s | 3 s / 5 s |
+| Z-score window (300 samples) | 25 min (evaluates at 5 min) | 5 min (evaluates at 1 min) |
+| First sample after start | ≈ 6 s (NFR-05) | ≈ 2 s |
+
+(+) Five times less WAL churn, disk growth, and polling load for the same week of history; the dashboard polls at
+most as fast as data arrives. (−) The detection timescale becomes coarser: a burst shorter than ~15 s cannot
+produce an episode, and a 5 s restart is no longer long enough to be recorded as a gap. Both are documented
+(ANOMALY §10, AC-07) and mitigated by running the demo at 1 s when short events are the subject.
+
+**Related.** P-01, P-04, P-11, P-18…P-25, NFR-01/03/04/05/06, AC-01/03/07, specification §13, `ANOMALY_DETECTION.md` §10.
+
+---
+
+## D-027 — Per-process attribution is optional, CPU and RSS only (closes O-01)
+
+**Date.** 2026-10-25 · **Status.** Accepted
+
+**Context.** O-01 asked whether per-process attribution is required. It is the natural next question a viewer asks
+("which process?"), but it is also the feature most likely to blow the schedule and the overhead budget.
+
+**Options.** Make it a core requirement; optional with CPU/RSS only; optional including per-process disk/network
+I/O.
+
+**Decision.** **Optional enhancement (OE-01), Phase 6 only**, and only CPU and RSS — with share of total, a
+cached snapshot (1 s TTL), **no administrator rights required by default**, and inaccessible or terminated
+processes skipped rather than failing the sample. Per-process disk and network I/O are explicitly excluded: they
+are not portable without ETW/eBPF (L-07) and would add Windows-specific code with no corresponding portability.
+
+**Consequences.** (+) The core project is unaffected if the feature is never built, and the acceptance criterion
+is simply that everything else works without it. (−) The v1 answer to "which process?" remains "not shown"; the
+episode `detail` object is shaped so an attribution field can be added later without a schema change. Enumeration
+cost is the main risk to NFR-01 and is why the snapshot is cached.
+
+**Related.** OE-01, L-07, L-08, NFR-01, `SYSTEM_ARCHITECTURE.md` §9 (privacy), `IMPLEMENTATION_PLAN.md` Phase 6.
+
+---
+
+## D-028 — Verification scope: four static rules plus a CPU z-score, proved deterministically (closes O-03)
+
+**Date.** 2026-10-25 · **Status.** Accepted
+
+**Context.** O-03 asked what the demo must prove about "abnormal". Relying on naturally occurring overload would
+make the result depend on the machine's mood, and forcing a real memory exhaustion or network disruption to
+trigger an alert is both risky and unrepeatable.
+
+**Options.** Demonstrate only what happens to occur; script real resource exhaustion; use thresholds for all four
+metrics plus one statistical rule, verified with synthetic sequences.
+
+**Decision.** Demonstrate and verify **all four static rules** — CPU %, memory %, disk throughput, network
+throughput — with explicit units and configurable thresholds, plus a **CPU-only** rolling z-score with a
+documented baseline, safe handling of near-zero σ, and a minimum-observation guard. Evidence comes from
+**deterministic synthetic metric sequences**, not from real load; a live natural anomaly is explicitly not
+required. Every alert must show metric, observed value, threshold or z-score, timestamp, and reason.
+
+**Consequences.** (+) Repeatable, fast, CI-friendly, and safe — no need to exhaust the machine to test the
+detector. (−) A live demo of a genuine anomaly is not evidence in itself; the load generator is used for
+calibration and showmanship, and the report cites the deterministic tests. Disk/network z-score detection is not
+required, though the rule implementation supports any metric.
+
+**Related.** FR-10, FR-15, `ANOMALY_DETECTION.md` §2/§5/§6/§9, T-ANOM-02/04/12, R-02.
+
+---
+
+## D-029 — CSV export is a time-permitting enhancement (closes O-04)
+
+**Date.** 2026-10-25 · **Status.** Accepted
+
+**Context.** O-04 asked whether the deliverable needs CSV export for the course report.
+
+**Options.** Require it; drop it; implement it only after the core path is green.
+
+**Decision.** Optional (OE-02), Phase 6 at the earliest. If built: export a **user-selected bounded range** with
+timestamp, metric name, value and unit per row; unavailable values handled consistently (empty field, never
+`0`); invalid ranges rejected; and the export must not block the collector or the API while it runs.
+
+**Consequences.** (+) The critical path loses nothing if it is skipped. (−) Until it exists the documented
+workaround is a `sqlite3 … -csv` query (`DATABASE_DESIGN.md` §9.3). Export reuses the same range query as the
+charts, so a CSV cannot disagree with a screenshot.
+
+**Related.** OE-02, `DATABASE_DESIGN.md` §9.3, `IMPLEMENTATION_PLAN.md` Phase 6, T-EXP-01.
+
+---
+
+## D-030 — MIT License (closes O-06)
+
+**Date.** 2026-10-25 · **Status.** Accepted
+
+**Context.** O-06 asked which licence applies. The repository is intended to be publicly available on GitHub as a
+course project.
+
+**Options.** MIT; Apache-2.0; no licence; whatever the institution requires.
+
+**Decision.** **MIT**, with the standard text in a root-level `LICENSE` file. The copyright year and holder must be
+filled in **by the project owner** — this document does not invent a legal name. Third-party licences are
+respected: psutil is BSD-3-Clause, Chart.js is MIT, and both are compatible; vendoring Chart.js keeps its licence
+notice with it. If the institution specifies a different licence, that requirement takes precedence.
+
+**Consequences.** (+) Simple, permissive, and compatible with the dependencies and with public hosting. (−) No
+legal review has been performed and none is claimed; the `LICENSE` file cannot be generated correctly until the
+owner supplies a name, so it is tracked as a Phase 0 deliverable rather than silently stubbed with a placeholder.
+
+**Related.** O-06, `README.md` §License, `TECH_STACK.md` §9 (dependency policy), `IMPLEMENTATION_PLAN.md` Phase 0.
+
+---
+
+## Open decisions (none remaining)
+
+All six items raised during the documentation phase are now closed. `PROJECT_SPECIFICATION.md` §13 keeps the
+table for traceability; IDs remain aligned.
+
+| ID | Question | Closed by | Status |
+|---|---|---|---|
+| O-01 | Is per-process attribution required? | D-027 — optional, CPU/RSS only | Closed |
+| O-02 | Are 7-day retention and 1 s sampling right? | D-026 — 5 s default, 1 s supported | Closed |
+| O-03 | What must the demo prove about "abnormal"? | D-028 — four static rules + CPU z-score, synthetic tests | Closed |
+| O-04 | Is CSV export needed? | D-029 — optional, Phase 6 | Closed |
+| O-05 | Is macOS support required? | D-025 — best-effort, no extra work | Closed |
+| O-06 | Which licence applies? | D-030 — MIT, owner supplies the name | Closed |
+
+One item remains **Pending** rather than closed, because only measurement can settle it: D-014's threshold
+calibration, which is a Phase 3 completion criterion and does not block Phase 1.
 
 Resolved during documentation review (previously open, now closed):
 
 | Was | Resolution |
 |---|---|
+| Which sampling interval should be the default? (O-02) | D-026 — 5 s default, 1 s supported for demos |
+| Is per-process attribution required? (O-01) | D-027 — optional, CPU and RSS only, Phase 6 |
+| What must the demo prove? (O-03) | D-028 — four static rules plus CPU z-score, proved with synthetic sequences |
+| Is CSV export needed? (O-04) | D-029 — optional, Phase 6 |
+| Which licence applies? (O-06) | D-030 — MIT, copyright holder supplied by the owner |
 | Is macOS support required? (O-05) | D-025 — Windows acceptance; macOS degraded path retained, no extra work |
 | Should the UI show z-score warmup progress? | D-022 — not in v1; no honest API source |
 | How is a second instance detected? (E-09) | D-023 — open run row plus sample freshness |

@@ -106,9 +106,9 @@ disk/network I/O is unavailable portably (L-07).
 |---|---|---|---|
 | **SQLite (WAL)** | Zero-install, file-based, transactional, stdlib driver, SQL for ranges and bucketing, backup = copy one file | Single writer; not a networked DB | **Selected** |
 | PostgreSQL | Real concurrency, rich types | Needs a server install and a service on the demo machine for a single-user, single-machine tool; nothing in the requirements needs it | Rejected: infrastructure without a requirement |
-| InfluxDB / TimescaleDB | Purpose-built time series, retention policies, downsampling | External service, extra language/API, overkill at ~86 k rows/day; harder to explain in an OS report than SQL | Rejected |
+| InfluxDB / TimescaleDB | Purpose-built time series, retention policies, downsampling | External service, extra language/API, overkill at ~17 k rows/day (5 s default) or ~86 k at 1 s; harder to explain in an OS report than SQL | Rejected |
 | Flat files (CSV/JSONL) | Trivial append | No indexed range queries, no transactional safety, retention/deletion is manual, concurrency is fragile | Rejected: query and pruning needs are real |
-| Parquet/DuckDB | Excellent analytical performance | Read-mostly columnar model is a poor fit for 1 Hz appends; DuckDB adds a dependency and a very different concurrency story | Rejected |
+| Parquet/DuckDB | Excellent analytical performance | Read-mostly columnar model is a poor fit for frequent small appends; DuckDB adds a dependency and a very different concurrency story | Rejected |
 | Redis / in-memory only | Fast live path | Volatile — FR-06 and OBJ-2 require durable history | Rejected |
 
 ### 4.2 Engineering choices inside SQLite
@@ -116,13 +116,13 @@ disk/network I/O is unavailable portably (L-07).
 | Choice | Setting / decision | Reason |
 |---|---|---|
 | Journal mode | `PRAGMA journal_mode = WAL` | Readers (API) never block the writer (collector) |
-| Synchronization | `PRAGMA synchronous = NORMAL` | With WAL this is durable against process crashes; keeps 1 Hz write cost low. Documented trade-off: a power loss may lose the last transactions |
+| Synchronization | `PRAGMA synchronous = NORMAL` | With WAL this is durable against process crashes; keeps the per-sample write cost low at any supported interval. Documented trade-off: a power loss may lose the last transactions |
 | Busy handling | `PRAGMA busy_timeout = 5000` | Short waits instead of immediate `SQLITE_BUSY` |
 | Timestamps | `INTEGER` epoch ms UTC | Arithmetic in SQL, no timezone ambiguity (§7) |
 | Schema version | `PRAGMA user_version` | Cheap, built-in migration marker — no Alembic |
 | Data access | Hand-written SQL in `storage/repository.py` | The schema is small (3 tables); an ORM would hide the queries the report needs to explain |
 | Row shape | One **wide** `samples` table | One insert per sample; charts need all four metrics together; avoiding joins keeps the hot path trivial |
-| Aggregation | **Query-time** `GROUP BY ts_ms / bucket_ms` | No rollup tables or background jobs to maintain. A 1-hour chart reads ≤ 3600 rows before grouping — measured against NFR-04 |
+| Aggregation | **Query-time** `GROUP BY ts_ms / bucket_ms` | No rollup tables or background jobs to maintain. A 1-hour chart reads ≤ 720 rows before grouping at the 5 s default (3600 at 1 s) — measured against NFR-04 |
 
 Details: `DATABASE_DESIGN.md`.
 
@@ -170,7 +170,7 @@ workers would duplicate the collector and corrupt the sampling cadence.
 
 | Option | Pros | Cons | Verdict |
 |---|---|---|---|
-| **HTML/CSS + ES2020 modules + Chart.js 4 (vendored)** | No Node/npm/bundler; works offline; canvas rendering is smooth at 1 Hz; ~200 KB one file; the dashboard is readable as plain source, which matters when defending the project | UI code is more manual than with a framework | **Selected** |
+| **HTML/CSS + ES2020 modules + Chart.js 4 (vendored)** | No Node/npm/bundler; works offline; canvas rendering is smooth at one update every few seconds and copes with a 1 s demo interval; ~200 KB one file; the dashboard is readable as plain source, which matters when defending the project | UI code is more manual than with a framework | **Selected** |
 | React/Vue/Svelte + Vite | Component model, state management | Adds Node toolchain, lockfile, build output, and deployment steps that have nothing to do with OS concepts; violates "evaluate simpler alternatives first" | Rejected: complexity without a requirement |
 | Streamlit | Very fast to a chart | Rerun-the-script model re-executes collection-adjacent code, awkward live updates, little control over layout, hides the data flow | Rejected |
 | Plotly Dash | Good charts | Same server-driven rerender model; heavy dependency set; the browser is doing the same work | Rejected |
@@ -183,7 +183,7 @@ workers would duplicate the collector and corrupt the sampling cadence.
 - **Version pinned to 4.x**, file committed at `resmon/api/static/vendor/chart.umd.min.js`, loaded with a
   relative `<script>` tag. No CDN at runtime (NFR-10: offline demo).
 - Chart.js is chosen over ECharts/Plotly mainly on **size and license clarity** (MIT) and because
-  `update()` with `animation: false` is the straightforward way to append a point per second without
+  `update()` with `animation: false` is the straightforward way to append a point per refresh without
   re-rendering artifacts.
 - Charts use `decimation`/manual downsampling server-side, so the client never receives more than
   P-10 points per series.
@@ -287,7 +287,7 @@ that stdlib code already does here, and each would blur what the report is actua
 |---|---|
 | **One process: collector thread + Uvicorn main thread, shared SQLite** | Selected. One command to run, one log file, one DB, no IPC to debug; the thread boundary is the only concurrency concept the report must explain. |
 | Separate collector and API processes | Cleaner separation and survives API restarts, but requires two terminals (or a supervisor), two log streams, and explicit "is the collector running?" handling for a single-user demo. Available as an opt-in pair of CLI commands (`collect`, `serve`) for debugging — not the default. |
-| Collector + message broker (Redis/Celery) | Adds a service and a failure mode for a 1 Hz single-machine workload — rejected as unnecessary. |
+| Collector + message broker (Redis/Celery) | Adds a service and a failure mode for a low-rate single-machine workload — rejected as unnecessary. |
 | Cron/Windows Task Scheduler sampling | Loses sub-minute resolution, no in-memory live buffer, and pays a cold-start cost per run — rejected. |
 
 The default is `python -m resmon run`; `python -m resmon collect` and `python -m resmon serve` exist so the

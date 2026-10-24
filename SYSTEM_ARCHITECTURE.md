@@ -140,7 +140,7 @@ system-resource-monitor/
 | SQLite writer | The collector thread owns the **only** write connection, created inside that thread. It writes batches in one transaction per flush. |
 | SQLite readers | API handlers open a **read-only** connection per request (`file:…?mode=ro` URI), use it, and close it. Cheap (tens of microseconds) and avoids cross-thread connection sharing (Python's `sqlite3` does not allow it by default). |
 | No shared mutable state | The collector's in-memory ring buffer is **not** read by the API. The API reads the database, so there is no lock, no copy, and no torn state to reason about. |
-| Startup order | Validate config → open/create DB → migrate → close stale runs and stale episodes → seed detector from DB → prime psutil → start prune job → start collector thread → **wait up to 3 s for the first sample** (NFR-05) → start Uvicorn. In `run` mode the dashboard normally finds a sample on its first poll; if none arrives within 3 s the server starts anyway and `/health` reports the stall, so a hung collector is diagnosable instead of blocking startup forever. |
+| Startup order | Validate config → open/create DB → migrate → close stale runs and stale episodes → seed detector from DB → prime psutil → start prune job → start collector thread → **wait up to one interval + 1 s (max 10 s) for the first sample** (NFR-05 — ≈6 s at the 5 s default) → start Uvicorn. In `run` mode the dashboard normally finds a sample on its first poll; if none arrives within that window the server starts anyway and `/health` reports the stall, so a hung collector is diagnosable instead of blocking startup forever. |
 | Shutdown order | Stop accepting requests → signal the collector thread → final flush → write `collector_runs.ended_at_ms` and `exit_reason` → close write connection. On `SIGKILL` none of this runs; WAL recovers (NFR-08) and the next start repairs the run record (E-10). |
 | Blocking work in the event loop | Never: psutil calls happen only in the collector thread. API handlers touch only SQLite (indexed reads). `psutil` is not called by request handlers in v1 (top-process attribution, OE-01, would use a cached snapshot). |
 | Cadence accuracy | Sleep until `next_deadline` computed from the monotonic clock, not `sleep(interval)`, so drift does not accumulate. If the loop falls behind by more than one interval, it skips missed ticks instead of running them back-to-back (E-02). |
@@ -168,9 +168,11 @@ finally:
 ```
 
 The **live display path does not depend on the flush interval**: the API reads committed rows, and the flush
-interval (default equal to P-01) bounds staleness. With a 1 s interval and per-sample flush, `latest` is at
-most ~1 s old, satisfying NFR-03. Batching exists only to make a slower interval (e.g. 5 s) cheaper; it is
-not a requirement. Default: flush every sample.
+interval (default equal to P-01) bounds staleness. With the 5 s default and a per-sample flush, `latest` is at
+most ~5 s old, and the dashboard polls at `max(refresh, interval)` = 5 s, so the newest sample is at most one
+interval old when rendered — inside NFR-03's 7.5 s bound; the same reasoning gives ~1 s at the 1 s demo
+interval. Batching exists only to make a slower interval cheaper; it is not a requirement. Default: flush
+every sample.
 
 ### 4.2 Request path
 
@@ -311,13 +313,13 @@ Uvicorn is started with `server.run()` in the main thread (or `uvicorn.Server` +
 
 | Path | Budget | Basis |
 |---|---|---|
-| One sampling cycle (12 logical cores) | ≤ 10 ms of CPU per 1000 ms → NFR-01 | psutil calls are counter reads; the dominant cost is `process_iter` if enabled (so it is cached, 1 s TTL) |
+| One sampling cycle (12 logical cores) | ≤ 10 ms of CPU per 5000 ms at the default (≤ 0.2 % of one core; ≈1 % if run at 1 s) → NFR-01 | psutil calls are counter reads; the dominant cost is `process_iter` if enabled (so it is cached, 1 s TTL) |
 | Insert per sample | < 1 ms | Single-row insert into a 3-column-indexed table with WAL |
-| Charts query, 1 h @ 1 Hz, bucket 5 s | ≤ 150 ms p95 (NFR-04) | 3600 rows scanned, grouped into 720 buckets, PK range scan |
+| Charts query, 1 h | ≤ 150 ms p95 (NFR-04) | 720 rows at the 5 s default, 3600 at 1 s; PK range scan, grouped into ≤ 1200 buckets |
 | Chart payload | ≤ 1200 points × 5 series ≈ 60–100 KB JSON | P-10 cap; gzip via Uvicorn if needed |
-| Polling load | 3 requests/s per tab at 1 s refresh (+ health every 5 s), each ~1–5 ms of server CPU | Loopback HTTP; no TLS |
+| Polling load | 3 requests per effective refresh (one per endpoint) — under 1 request/s per tab at the 5 s default — plus health every 5 s; each ~1–5 ms of server CPU | Loopback HTTP; no TLS |
 | Memory | < 100 MB RSS (estimate) | Python + psutil + FastAPI baseline ≈ 50–70 MB |
-| Disk growth | ≈ 12 MB/day at 1 Hz (estimate) → < 150 MB at 7 days (NFR-06) | ~110 B/row payload plus page/index overhead; to be measured in Phase 2 |
+| Disk growth | ≈ 2.4 MB/day at the 5 s default (≈17 MB at 7 days) and ≈12 MB/day at 1 s (≈85 MB at 7 days) — estimates, NFR-06 | ~110 B/row payload plus page/index overhead; to be measured at both intervals in Phase 2 |
 
 Well within a single laptop's capacity. The point of stating budgets is that Phase 2 has a number to test
 against instead of a feeling.

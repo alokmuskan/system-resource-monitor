@@ -47,7 +47,7 @@ adjustments, and sleep/hibernate create gaps that a naive implementation reports
 
 | ID | Objective | How it is demonstrated |
 |---|---|---|
-| OBJ-1 | Collect four resource dimensions reliably at a fixed sampling interval | `resmon probe` output + `samples` rows at ~1 Hz |
+| OBJ-1 | Collect four resource dimensions reliably at a fixed sampling interval | `resmon probe` output + `samples` rows at the configured interval (5 s default) |
 | OBJ-2 | Preserve history with a defined schema, units, and retention policy | SQLite file; range queries return contiguous series |
 | OBJ-3 | Visualize live and historical utilization | Dashboard with four charts, window selector, KPI tiles |
 | OBJ-4 | Detect abnormal consumption deterministically and explainably | Anomaly episodes with rule, threshold, peak, duration |
@@ -138,7 +138,7 @@ These were verified against psutil 7.2.2 on the reference machine unless marked 
 | ID | Limitation | Impact | Mitigation (normative) |
 |---|---|---|---|
 | L-01 | `psutil.cpu_percent(interval=None)` returns `0.0` on the first call because it needs a previous reading to diff against (verified) | First sample would show a fake 0% CPU | Prime every `cpu_percent` handle once at startup and discard that value (RC-07) |
-| L-02 | Windows has no `/proc`; CPU time comes from PDH/`NtQuerySystemInformation` counters with snapshot granularity | Sub-second intervals are less stable; very short intervals quantize | Minimum sampling interval enforced at 500 ms; default 1000 ms |
+| L-02 | Windows has no `/proc`; CPU time comes from PDH/`NtQuerySystemInformation` counters with snapshot granularity | Very short intervals are less stable and quantize | Minimum sampling interval enforced at 500 ms; default 5000 ms (D-026) |
 | L-03 | Windows `disk_io_counters(perdisk=True)` reports physical drives (e.g. `PhysicalDrive0`), not mount points (verified) | Display names differ from `C:\`; no per-partition I/O | Label disk I/O as system-wide block-device throughput; map names as reported |
 | L-04 | Windows `net_io_counters` includes `Loopback Pseudo-Interface 1` and virtual adapters (VPN, Bluetooth, WSL) (verified) | Totals include loopback traffic and duplicate virtual traffic | Totals are documented as "all interfaces as reported by the OS"; per-interface breakdown is optional (OE-04) |
 | L-05 | Windows `getloadavg()` returns `(0.0, 0.0, 0.0)` on the reference machine (verified) | Load average is meaningless on Windows | Load average is **not** a dashboard metric and is not stored |
@@ -185,12 +185,12 @@ Identifiers are stable and referenced by `SYSTEM_ARCHITECTURE.md`, `API_SPECIFIC
 
 | ID | Requirement | Verification |
 |---|---|---|
-| NFR-01 | Collector overhead ≤ **1.0 % of one logical core on average** at 1 Hz on the reference machine | Measured in Phase 2 (see `TESTING_PLAN.md` T-PERF-01); the collector's own CPU time is recorded |
+| NFR-01 | Collector overhead ≤ **1.0 % of one logical core on average** at the default 5 s interval on the reference machine; also measured at the supported 1 s interval | Measured in Phase 2 (see `TESTING_PLAN.md` T-PERF-01); the collector's own CPU time is recorded |
 | NFR-02 | Rate accuracy within **±10 %** of a known injected load (e.g. writing a fixed-size file, known-duration transfer) | Controlled test T-ACC-01 |
-| NFR-03 | Live display latency: newest sample visible in the UI within **1.5 × refresh interval** at p95 | T-E2E-02 |
-| NFR-04 | API p95 latency ≤ **150 ms** for a 1-hour window at 1 Hz (≤ 1200 returned points) on the reference machine | T-PERF-02 |
-| NFR-05 | First sample available within **3 s** of process start | T-START-01 |
-| NFR-06 | Storage bounded: with 7-day retention at 1 Hz, the database stays under **150 MB** (row-size estimate ≈ 12 MB/day; to be measured) | T-DB-04 |
+| NFR-03 | Live display latency: the newest stored sample is on screen within **1.5 × max(refresh interval, sampling interval)** at p95 — 7.5 s at the defaults. The status bar always states the sample's age in words | T-E2E-02 |
+| NFR-04 | API p95 latency ≤ **150 ms** for a 1-hour window (720 rows at the 5 s default, 3600 at 1 s; ≤ 1200 returned points after bucketing) on the reference machine | T-PERF-02 |
+| NFR-05 | First sample available within **one interval + 1 s** of process start (≈6 s at the default, ≤3 s at 1 s sampling) | T-START-01 |
+| NFR-06 | Storage bounded: with 7-day retention at the **5 s default** the database stays under **40 MB** (≈2.4 MB/day); at the supported 1 s interval it stays under **150 MB** (≈12 MB/day). Both to be measured | T-DB-04 |
 | NFR-07 | Collector survives a `psutil` exception for one metric: the sample is stored with that metric `NULL`, other metrics continue, and the failure is counted | T-ROB-01 |
 | NFR-08 | Abrupt termination (`SIGKILL`/`taskkill /F`) does not corrupt the database; it reopens cleanly | T-DB-03 |
 | NFR-09 | Runs without administrative elevation for all system-level metrics | T-PERM-01 |
@@ -226,31 +226,31 @@ configurable; the configuration key is given so `TECH_STACK.md`, `DATABASE_DESIG
 
 | ID | Parameter | Default | Config key | Notes |
 |---|---|---|---|---|
-| P-01 | Sampling interval | **1000 ms** | `collector.interval_ms` | Allowed 500–10000 ms; stored per sample |
+| P-01 | Sampling interval | **5000 ms** | `collector.interval_ms` | **Default changed to 5 s (D-026):** keeps collection overhead and growth modest while staying responsive on a dashboard. **1000 ms is supported** for controlled demonstrations; allowed 500–10000 ms; the measured value is stored per sample |
 | P-02 | Database file | `data/resmon.db` | `storage.path` | Override: `RESMON_DB_PATH` |
 | P-03 | HTTP bind | `127.0.0.1:8000` | `api.host`, `api.port` | Loopback only by default |
-| P-04 | Live refresh interval (UI) | **1000 ms** | `api.ui_refresh_ms` | User-selectable 1000/2000/5000 ms |
+| P-04 | Live refresh interval (UI) | **5000 ms** | `api.ui_refresh_ms` | User-selectable 1000/2000/5000 ms. The effective poll rate is never faster than the sampling interval (P-01), so at the defaults a poll returns a new sample each time |
 | P-05 | Default dashboard window | 5 minutes | — | UI state only, not stored |
 | P-06 | Sample retention | **7 days** (168 h) | `storage.retention_days.samples` | Pruned hourly and on demand |
 | P-07 | Anomaly event retention | **90 days** | `storage.retention_days.events` | Separate from samples |
 | P-08 | Collector run retention | **90 days** | `storage.retention_days.runs` | |
 | P-09 | Prune interval | 3600 s | `storage.prune_interval_s` | Plus a prune at startup |
 | P-10 | Max points per chart series | **1200** | `api.max_points` | Exceeding it triggers auto-bucketing |
-| P-11 | Rate baseline gap threshold | **3 × interval** | `collector.gap_factor` | Larger gap ⇒ `is_gap = 1`, rates `NULL` |
+| P-11 | Rate baseline gap threshold | **3 × interval** | `collector.gap_factor` | Larger gap ⇒ `is_gap = 1`, rates `NULL` (15 s at the 5 s default) |
 | P-12 | Static CPU threshold | **85 %** | `anomaly.cpu.threshold_pct` | |
 | P-13 | Static RAM threshold | **90 %** | `anomaly.memory.threshold_pct` | |
 | P-14 | Static disk read threshold | **20 MiB/s** | `anomaly.disk.read_threshold_bps` | Per direction |
 | P-15 | Static disk write threshold | **20 MiB/s** | `anomaly.disk.write_threshold_bps` | Per direction |
 | P-16 | Static network sent threshold | **5 MiB/s** | `anomaly.network.sent_threshold_bps` | Calibrate per machine |
 | P-17 | Static network received threshold | **5 MiB/s** | `anomaly.network.recv_threshold_bps` | Calibrate per machine |
-| P-18 | Trigger persistence | **3 consecutive samples** | `anomaly.trigger_samples` | At 1 Hz ≈ 3 s |
-| P-19 | Clear persistence | **5 consecutive samples** | `anomaly.clear_samples` | Hysteresis |
+| P-18 | Trigger persistence | **3 consecutive samples** | `anomaly.trigger_samples` | ≈15 s at the 5 s default (≈3 s at 1 s) |
+| P-19 | Clear persistence | **5 consecutive samples** | `anomaly.clear_samples` | Hysteresis; ≈25 s at the default |
 | P-20 | Clear margin (percent metrics) | **5 percentage points** | `anomaly.clear_margin_pct` | value < threshold − 5 |
 | P-21 | Clear margin (rate metrics) | **20 %** of threshold | `anomaly.clear_margin_ratio` | value < threshold × 0.8 |
-| P-22 | Z-score window | **300 samples** (5 min at 1 Hz) | `anomaly.zscore.window` | |
+| P-22 | Z-score window | **300 samples** (25 min at the 5 s default; 5 min at 1 s) | `anomaly.zscore.window` | |
 | P-23 | Z-score multiplier | **3.0** | `anomaly.zscore.k` | |
-| P-24 | Z-score minimum samples | **60** | `anomaly.zscore.min_samples` | |
-| P-25 | Z-score evaluation warmup | **60 samples** for evaluation; **300** for a full baseline | implied by P-22/P-24 | No `zscore` episode before P-24 samples; statistics stabilise once the window is full |
+| P-24 | Z-score minimum samples | **60** | `anomaly.zscore.min_samples` | ≈5 min at the default before any z-score episode can fire |
+| P-25 | Z-score evaluation warmup | **60 samples** for evaluation; **300** for a full baseline | implied by P-22/P-24 | No `zscore` episode before P-24 samples (≈5 min at 5 s); statistics stabilise once the window is full (≈25 min) |
 | P-26 | Severity: critical | static rule exceeded by **≥ 10 points** (percent) or **≥ 2 ×** threshold (rates) | fixed | Otherwise `warning` |
 | P-27 | UTC storage precision | epoch **milliseconds** | — | One sample per `ts_ms` |
 | P-28 | Byte-unit display | **binary** (KiB/MiB/GiB, 1024-based) | — | Stored as bytes, always |
@@ -269,7 +269,7 @@ silently corrupt the arithmetic. Changing one requires a decision record (D-020)
 |---|---|---|---|---|
 | C-01 | Rate ceiling | 10 GiB/s (`10 × 1024³` bytes/s) | `collector/rates.py` (`RATE_CEILING_BPS`) | Above any real single-machine device. A computed rate beyond it means a broken counter, not a burst, so it is clipped and logged (RC-06, E-12) |
 | C-02 | Z-score σ floor | 0.5 percentage points (percent metrics), 4096 bytes/s (rate metrics), and never below 1 % of the window mean | `anomaly/rules.py` (`SIGMA_FLOOR`) | A near-constant series has σ ≈ 0, which would turn a trivial blip into `z = inf`. The additional 1 %-of-mean term stops the guard from hiding genuine variance on wide-range metrics (§6.1 of `ANOMALY_DETECTION.md`) |
-| C-03 | Disk-space sampling stride | every 30th tick | `collector/runner.py` (`DISK_SPACE_EVERY_N_TICKS`) | `disk_usage` stats the filesystem, and occupancy moves on human timescales. Intervening rows repeat the last known value so every row stays self-describing (`RESOURCE_COLLECTION.md` §3) |
+| C-03 | Disk-space sampling stride | every 30th tick (≈150 s at the 5 s default) | `collector/runner.py` (`DISK_SPACE_EVERY_N_TICKS`) | `disk_usage` stats the filesystem, and occupancy moves on human timescales. Intervening rows repeat the last known value so every row stays self-describing (`RESOURCE_COLLECTION.md` §3) |
 
 ## 7. Units, timestamps, and data conventions
 
@@ -335,13 +335,13 @@ the test log). "It seemed to work" is not evidence.
 
 | AC | Criterion | Evidence |
 |---|---|---|
-| AC-01 | After `resmon run`, a new row appears in `samples` roughly every 1000 ms and `ts_ms` increases monotonically | T-COL-01 |
+| AC-01 | After `resmon run`, a new row appears in `samples` every configured interval (5 s by default) and `ts_ms` increases monotonically | T-COL-01, T-COL-08 |
 | AC-02 | CPU, RAM, disk, and network values are plausible against an independent reference (Task Manager / `typeperf` / `vmstat`) within the stated accuracy | T-ACC-01 |
-| AC-03 | The dashboard shows all four live charts updating without a page reload; the newest point is ≤ 1.5 × refresh old at p95 | T-E2E-02 |
+| AC-03 | The dashboard shows all four live charts updating without a page reload; the newest point is ≤ 1.5 × max(refresh, sampling interval) old at p95 | T-E2E-02 |
 | AC-04 | Selecting a window loads stored history for that range, including after a process restart (data survived) | T-E2E-03 |
 | AC-05 | A sustained CPU load above the threshold creates exactly **one** episode, which closes after load stops | T-ANOM-02 |
 | AC-06 | Killing and restarting the app loses no committed sample and corrupts no data | T-DB-03 |
-| AC-07 | A collector gap (stop ≥ 5 s, restart) produces `is_gap = 1` rows with `NULL` rates, no spike in charts | T-COL-03 |
+| AC-07 | A collector gap (stop longer than 3 × interval — 15 s at the default — then restart) produces `is_gap = 1` rows with `NULL` rates, no spike in charts | T-COL-03 |
 | AC-08 | On macOS, the disk chart shows `unavailable` with a reason and the rest of the dashboard works | T-PLAT-02 |
 | AC-09 | Old rows are pruned per policy; open episodes survive pruning | T-DB-05 |
 | AC-10 | `README.md` setup instructions work end-to-end on a clean machine within 10 minutes | T-SETUP-01 |
@@ -380,7 +380,7 @@ Each case has a defined behavior. Behavior not listed here must be decided and a
 |---|---|---|---|---|---|
 | R-01 | psutil behavior differs from documentation on the acceptance machine | Medium | Medium | `probe` command is the first deliverable; platform matrix is validated in Phase 1 | Run `probe` on the demo machine before Phase 2 |
 | R-02 | Anomaly thresholds are miscalibrated for the demo machine and never fire (or fire constantly) | High | High | Configurable thresholds; a synthetic load script generates known load for the demo (T-ANOM-04); calibration step in Phase 3 | Calibrate and record values in `DECISIONS.md` |
-| R-03 | Short-interval CPU measurement is noisy on Windows (L-02) | Medium | Medium | 1 Hz default, minimum 500 ms, 3-sample trigger requirement | Document noise in the report |
+| R-03 | Short-interval CPU measurement is noisy on Windows (L-02) | Medium | Medium | 5 s default, 1 s available for demos, minimum 500 ms, 3-sample trigger requirement | Document noise in the report |
 | R-04 | Scope creep into multi-host/auth/alerting | Medium | High | §3.2 non-goals; optional items gated by phase | Refer to §3.2 when tempted |
 | R-05 | Charts become slow with large ranges | Medium | Medium | Server-side bucketing (P-10), enforced point cap | Verify T-PERF-02 |
 | R-06 | SQLite write contention between collector and API reads | Low | Medium | WAL mode, single writer thread, short transactions | Verify T-PERF-01 |
@@ -412,17 +412,18 @@ Each case has a defined behavior. Behavior not listed here must be decided and a
 
 ## 13. Open decisions
 
-Unresolved items are marked here rather than silently assumed. Each must be closed (with a decision
-recorded in `DECISIONS.md`) or explicitly deferred before the phase that needs it.
+Unresolved items are recorded here rather than silently assumed. **All six items below are closed** (2026-10-25);
+the table is kept for traceability, and each row names the decision record. A new unresolved item must be added
+here — with what it blocks and when it is needed — rather than assumed.
 
-| ID | Question | Current proposal | Blocks | Needed by |
+| ID | Question | Resolution | Blocks | Needed by |
 |---|---|---|---|---|
-| O-01 | Is per-process attribution (OE-01) required by the course rubric or a nice-to-have? | Nice-to-have; attempt in Phase 6 | NFR/FR set, dashboard layout | Phase 6 |
-| O-02 | Are 7-day sample retention and 1 Hz sampling acceptable, or does the report require multi-week history? | 7 days at 1 Hz | Storage estimate, prune defaults | Phase 2 |
-| O-03 | What counts as "abnormal" for grading — must every rule family (threshold and z-score) fire in the demo? | Demonstrate threshold rules for all four metrics; z-score demonstrated on CPU | Demo script, calibration | Phase 3 |
-| O-04 | Should the deliverable include CSV export for the report (OE-02)? | Yes if time allows | Phase 6 scope | Phase 6 |
+| O-01 | Is per-process attribution (OE-01) required by the course rubric or a nice-to-have? | **Closed (D-027):** optional, Phase 6 only; CPU and RSS only, no administrator rights, inaccessible processes skipped. The project must pass all core requirements with it omitted | — | — |
+| O-02 | Are 7-day sample retention and 1 Hz sampling acceptable, or does the report require multi-week history? | **Closed (D-026):** 7-day retention, **5 s default** interval, 1 s supported for demonstrations. Storage and query consequences documented (NFR-06, NFR-04) | — | — |
+| O-03 | What counts as "abnormal" for grading — must every rule family fire in the demo? | **Closed (D-028):** all four static rules (CPU, memory, disk throughput, network throughput) plus a CPU z-score rule, verified with deterministic synthetic sequences; live natural anomalies are not required | — | — |
+| O-04 | Should the deliverable include CSV export for the report (OE-02)? | **Closed (D-029):** desirable, time-permitting only; bounded ranges, consistent `null` handling, must not block the collector or API | — | — |
 | O-05 | Is macOS support actually needed for the demo, or is Windows-only acceptable? | **Closed (D-025):** Windows is the acceptance platform; macOS remains best-effort with the documented degraded disk path. No additional macOS work is scheduled | — | — |
-| O-06 | Which license applies to the repository? | Not chosen; course submission only | Repository metadata | Phase 0 |
+| O-06 | Which license applies to the repository? | **Closed (D-030):** MIT License; the copyright holder must be inserted by the project owner (`LICENSE` at the repository root). Any institution requirement takes precedence | — | — |
 
 ## 14. Definition of done (project level)
 

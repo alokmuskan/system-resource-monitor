@@ -35,7 +35,7 @@ mobile-native layout, i18n. A course demo does not need them, and each would com
 ```text
 ┌──────────────────────────────────────────────────────────────────────────────────────────┐
 │  System Resource Monitor        [ 5m ][ 15m ][ 1h ][ 6h ][ 24h ]    refresh [1s ▾]      │  header
-│  Windows 11 · 12 logical CPUs · 15.9 GiB RAM                    ● live · 1 s old         │
+│  Windows 11 · 12 logical CPUs · 15.9 GiB RAM                    ● live · 2 s old         │
 ├──────────────────────────────────────────────────────────────────────────────────────────┤
 │  ⚠ ACTIVE: CPU critical · 98.2 % peak · started 09:25:01 · static threshold 85 %    [×]  │  banner
 ├──────────────────┬──────────────────┬──────────────────┬──────────────────────────────────┤
@@ -56,7 +56,7 @@ mobile-native layout, i18n. A course demo does not need them, and each would com
 │  ↓ recv ── cyan · ↑ sent ── magenta        │  09:25:01 CPU critical  53 s  98.2 %          │
 │                                           │  09:12:40 NET_RECV warning 12 s 4.0 MiB/s     │
 ├───────────────────────────────────────────┴───────────────────────────────────────────────┤
-│ ● collector running · 1 s · 1,284 samples · DB 39.4 MB · disk I/O ok · 2 events (1 open)   │  status
+│ ● collector running · 5 s · 1,248 samples · DB 3.1 MB · disk I/O ok · 2 events (1 open)    │  status
 └──────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -122,7 +122,7 @@ Shared chart configuration (normative):
 
 | Setting | Value | Reason |
 |---|---|---|
-| `animation` | `false` | At 1 Hz, animation is a permanent jitter source; also reduces CPU on the demo laptop |
+| `animation` | `false` | At a 1 s demo interval, animation is a permanent jitter source; also reduces CPU on the demo laptop |
 | `parsing` | `false`, data passed as `{x, y}` arrays | Avoids re-parsing 1200 points per update |
 | `normalized` | `true` | Points are already sorted by the API |
 | `spanGaps` | `false` | **A gap must break the line** (RC-08). Connecting across it would invent data |
@@ -222,7 +222,7 @@ on refresh tick:
 
 | Rule | Value | Reason |
 |---|---|---|
-| Effective refresh interval | `max(user refresh, window floor)` where window floor is 1 s for 5m/15m, 2 s for 1h, 5 s for 6h/24h | A 24 h window re-queried 60×/minute would scan 86 400 rows per second; the floor keeps server CPU predictable while still feeling live |
+| Effective refresh interval | `max(user selection, sampling interval, window floor)`, where the window floor is 1 s for 5m/15m, 2 s for 1h, 5 s for 6h/24h. The sampling interval is read from `/health` (`collector.interval_ms`), so the client cannot poll faster than data can arrive | At the 5 s default the sampling interval dominates and each poll returns a new point. At the 1 s demo interval the floors matter: re-querying a 24 h window every second would scan 86 400 rows per second, so the floor keeps server CPU predictable while still feeling live |
 | Requests in flight | At most one per endpoint at a time; a tick that arrives while a request is outstanding is skipped (never queued) | Prevents a slow response from creating a backlog (E-16) |
 | `from`/`to` | Recomputed each tick as a sliding relative window (`now − W`, `now`) | "Last 5 minutes" must mean that, not a frozen range |
 | `torigin` source | `Date.now()` (client clock) | The server clamps a future `to` (API §4.4); clock skew therefore cannot empty the chart |
@@ -261,7 +261,7 @@ The states are visible, never silent: `Collecting` = "collecting…", `Degraded`
 | Normal | health `ok`, data present | §2 layout with live dot |
 | Metric unavailable | `availability.disk_io = unsupported` | That chart shows "disk I/O unavailable on this platform" + reason; other charts unaffected |
 | Metric erroring | `availability.* = error` | Chart shows "temporarily unavailable"; status bar lists the metric; **not** a red full-page error |
-| Stalled collector | health `stalled` (a collector is expected but silent) | Amber dot + "no sample for N s"; charts keep last data; banner explains |
+| Stalled collector | health `stalled` (a collector is expected but silent — at the 5 s default this starts after 15 s) | Amber dot + "no sample for N s"; charts keep last data; banner explains |
 | Collector stopped | health `collector.state = stopped` (a `resmon serve` process) | Grey dot + "collector not running — showing stored history"; no alarm styling and no banner, because a deliberately stopped collector is not a fault; window switching works normally |
 | Degraded storage | health `degraded`, `storage.writable = false` | Red banner "storage unavailable — collection stopped"; history still readable |
 | No data in range | `points: []` | Chart placeholder "no data in this range"; event list "none in this window" |
@@ -371,7 +371,7 @@ resmon/api/static/
 | Metric | Target |
 |---|---|
 | First meaningful paint | < 1 s on loopback |
-| Request volume at default view | 3 requests per second (latest, series, events at a 1 s refresh) + 1 health every 5 s |
+| Request volume at default view | 3 requests per effective refresh (latest, series, events) — under 1 request/s at the 5 s default — plus 1 health every 5 s |
 | JSON per refresh | ≤ 100 KB for 5m/15m/1h; ≤ 250 KB for 24h at its 5 s floor |
 | JS main-thread work per update | < 30 ms for ≤ 1200 points × 5 series on the reference machine |
 | Memory | No unbounded arrays: the client holds only the current window's points, and replaces them each tick |
@@ -383,7 +383,7 @@ resmon/api/static/
 
 | Check | Expected |
 |---|---|
-| FR-13 | All four charts update without a page reload; tiles match the newest sample |
+| FR-13 | All four charts update without a page reload; tiles match the newest sample; the newest point is ≤ 1.5 × max(refresh, sampling interval) old at p95 |
 | FR-14 | Switching to 1 h shows stored history including rows written before the last restart |
 | FR-15 | An injected CPU overload shows the banner, a band on the CPU chart, and one row in the list, all referring to the same episode id |
 | FR-16 | With disk I/O forced to `null` (fixture or macOS), the disk chart shows "unavailable" with the reason and no other panel is affected |

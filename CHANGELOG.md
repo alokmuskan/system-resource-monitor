@@ -30,8 +30,9 @@ Nothing implemented yet. Planned work, in order (see `IMPLEMENTATION_PLAN.md`):
 ### Added
 
 - `PROJECT_SPECIFICATION.md` — problem statement, objectives, scope (in/out), target OS matrix, 21 functional and
-  13 non-functional requirements, 9 optional enhancements, 32 numbered defaults (P-01…P-32), unit/timestamp/data
-  conventions, retention rules, 12 acceptance criteria, 18 edge cases, 10 risks, 6 open decisions.
+  13 non-functional requirements, 9 optional enhancements, 32 numbered defaults (P-01…P-32), 3 guard constants
+  (C-01…C-03), unit/timestamp/data conventions, retention rules, 12 acceptance criteria, 19 edge cases, 10 risks,
+  6 open decisions (all since closed as D-025…D-030).
 - `TECH_STACK.md` — evaluated alternatives and selections for language, metrics source, storage, API, frontend,
   transport, configuration, and testing, with rejected options and dependency policy.
 - `SYSTEM_ARCHITECTURE.md` — component responsibilities, package layout, concurrency model, collector loop
@@ -49,7 +50,7 @@ Nothing implemented yet. Planned work, in order (see `IMPLEMENTATION_PLAN.md`):
   versioning policy, and the reason a separate API service is not needed.
 - `IMPLEMENTATION_PLAN.md` — eight phases with dependencies, deliverables, completion criteria, risks, milestone
   sequence, and a documentation consistency checklist.
-- `TESTING_PLAN.md` — test strategy, fixtures, 93 numbered cases across unit/integration/API/UI/E2E/performance/
+- `TESTING_PLAN.md` — test strategy, fixtures, 96 numbered cases across unit/integration/API/UI/E2E/performance/
   platform levels, manual procedures, coverage targets, acceptance traceability, and an empty results log.
 - `DEPLOYMENT.md` — install, full configuration reference, run modes, CLI reference, retention/backup/upgrade
   operations, optional autostart and container notes, troubleshooting table, demo checklist.
@@ -124,13 +125,37 @@ contradiction or closes a gap that would otherwise have forced implementation gu
 - **Decisions added:** D-022 (no warmup indicator), D-023 (second-instance detection), D-024 (clock-regression
   clamp, with new edge case E-19), D-025 (macOS stays best-effort, closing O-05).
 
+### Decision resolutions (2026-10-25)
+
+O-01…O-06 were answered by the project owner and recorded as ADRs. The one behavioural change is the default
+sampling interval; every number derived from it was updated in the same pass.
+
+- **D-026 (O-02) — sampling default 1 s → 5 s, 1 s supported for demonstrations.** Propagated through P-01, P-04,
+  P-11, P-18/P-19, P-22/P-24/P-25, NFR-01/03/04/05/06, AC-01/03/07, the storage model (≈2.4 MB/day, 17 MB per
+  week, 40 MB bound; 1 s remains 12 MB/day, 85 MB, 150 MB bound), the API examples, the dashboard's refresh rule
+  (`max(selection, sampling interval, window floor)`), the architecture budget, and the test expectations
+  (T-COL-01/03, T-DB-04, T-ANOM-02, T-PERF-01, T-START-01, T-E2E-02).
+- **D-027 (O-01) — per-process attribution optional, CPU and RSS only,** Phase 6, no elevation, inaccessible or
+  terminated processes skipped; per-process disk/network stays a documented non-goal.
+- **D-028 (O-03) — verification scope:** all four static rules plus a CPU-only z-score, proved with deterministic
+  synthetic sequences (new case T-ANOM-12); a live natural anomaly is explicitly not required. Disk/network
+  thresholds are documented as *throughput* thresholds, not saturation or fault detectors.
+- **D-029 (O-04) — CSV export optional** (Phase 6), with bounded ranges, documented headers/units, consistent
+  `null` handling, and a requirement not to block collection (new gated case T-EXP-01).
+- **D-030 (O-06) — MIT License.** The `LICENSE` file is a Phase 0 deliverable because the copyright holder must be
+  supplied by the owner; no name was invented, and no legal review is claimed.
+- Consequences now stated explicitly rather than implied: the 5 s default sets a **15 s** detection timescale
+  (a shorter burst cannot become an episode), the gap threshold becomes 15 s (so a 5 s restart is *not* a gap),
+  and the z-score needs ~5 min before it can fire and ~25 min for a full baseline — which is why the calibration
+  run idles for 30 minutes.
+
 ### Known limitations of this release
 
 - No code, no tests executed: every measurement in the documents is labelled as a target or an estimate.
 - Platform claims verified against psutil 7.2.2 on Windows 11 only; Linux and macOS behavior is documented from
   psutil's contract and must be confirmed in Phase 1.
-- Five decisions remain open (O-01…O-04, O-06) and are listed in `DECISIONS.md`; none blocks Phase 1 except O-06
-  (license), which blocks only repository metadata.
+- No open decision remains. D-014 (threshold values) stays `Pending` until the Phase 3 calibration is measured, and
+  `LICENSE` cannot be finalised until the owner supplies a copyright holder.
 
 ---
 
