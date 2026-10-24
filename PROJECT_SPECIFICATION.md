@@ -1,0 +1,429 @@
+# Project Specification — Real-Time System Resource Monitoring and Performance Visualization
+
+| Field | Value |
+|---|---|
+| Document status | **Draft for review** (documentation phase complete, implementation not started) |
+| Document version | 0.1.0 |
+| Application version at target | 0.1.0 (Phase 1) → 1.0.0 (Phase 7, course deliverable) |
+| Owner | Project author (single developer) |
+| Master source of truth | **This document.** All other documents must agree with it. |
+| Last updated | 2026-10-25 |
+
+> **Rule of precedence:** if another document contradicts this one, this document wins and the other
+> document has a defect. Changes to scope, units, defaults, or interfaces must be made here first, then
+> propagated, then recorded in `DECISIONS.md` (decision log) and `CHANGELOG.md`.
+
+---
+
+## 1. Problem statement
+
+Modern operating systems multiplex CPU, memory, block-storage, and network devices across many
+processes. Users and operators see only aggregate symptoms ("the machine is slow") and have no evidence
+about *which* resource saturated, *when* it started, or *whether* the current reading is normal for this
+machine.
+
+The project builds a local, Observable-by-design monitoring tool for a single machine that:
+
+1. Samples four resource dimensions continuously — **CPU utilization, RAM usage, disk I/O throughput,
+   network throughput** — plus static disk-space occupancy as supporting context.
+2. **Persists every sample** so that the recent past can be replayed and graphed, not just the instant.
+3. **Visualizes** the live and historical behavior in a browser dashboard.
+4. **Flags abnormal consumption** deterministically, using rules that a reader of the report can audit.
+
+The project is an Operating Systems course project, so the deliverable must also make the OS-level
+mechanism visible: where each metric comes from (kernel counters vs. sampled deltas vs. derived
+percentages), why rate metrics must be computed between two samples, and why counter resets, clock
+adjustments, and sleep/hibernate create gaps that a naive implementation reports as spikes.
+
+### 1.1 Refined problem statement (one paragraph)
+
+> Build a single-machine, self-hosted monitoring agent and dashboard that samples CPU, memory, disk I/O,
+> and network throughput at a configurable fixed interval, stores each sample in a local SQLite database
+> with a UTC millisecond timestamp, serves the stored series and the live reading over a small HTTP API,
+> renders live and historical charts in a browser without any cloud dependency, and detects sustained
+> abnormal consumption as explicit episodes with a start, an end, and a peak value.
+
+## 2. Objectives
+
+| ID | Objective | How it is demonstrated |
+|---|---|---|
+| OBJ-1 | Collect four resource dimensions reliably at a fixed sampling interval | `resmon probe` output + `samples` rows at ~1 Hz |
+| OBJ-2 | Preserve history with a defined schema, units, and retention policy | SQLite file; range queries return contiguous series |
+| OBJ-3 | Visualize live and historical utilization | Dashboard with four charts, window selector, KPI tiles |
+| OBJ-4 | Detect abnormal consumption deterministically and explainably | Anomaly episodes with rule, threshold, peak, duration |
+| OBJ-5 | Account for OS-specific behavior and its limits explicitly | Platform matrix + degraded states in UI and API |
+| OBJ-6 | Remain a course-appropriate engineering artifact | Small dependency set, one process, tests, documented decisions |
+
+### 2.1 Learning outcomes (why the OS course cares)
+
+- User-space vs. kernel-space data sources: Windows PDH/`NtQuerySystemInformation` counters vs. Linux
+  `/proc/stat`, `/proc/meminfo`, `/proc/diskstats`, `/proc/net/dev`.
+- Why utilization is **derived**, not read: percentages and rates are computed from cumulative counters
+  over an interval, therefore interval length and clock behavior directly affect accuracy.
+- Memory semantics: `used` vs. `available` vs. `free`; page cache and standby lists make "free" a poor
+  health indicator.
+- I/O scheduling and caching: block-device counters measure device traffic, not application intent; page
+  cache absorbs reads, so a "slow disk" may show near-zero I/O.
+- Interrupt/DPC time on Windows (`cpu_times_percent` exposes `interrupt` and `dpc`) as evidence that not
+  all CPU time is attributable to user processes.
+- Concurrency: a sampling thread, a web server's event loop, and a database writer sharing one process
+  without blocking each other or corrupting state.
+
+## 3. Scope
+
+### 3.1 In scope
+
+- A single monitored machine (localhost). No agents on other hosts, no central server.
+- Windows 10/11 as the **primary and acceptance-tested** platform.
+- Linux as a **supported secondary** platform (same code path, different psutil backend).
+- macOS as **best-effort / partially supported** (disk I/O unavailable — see §7).
+- Four live metric groups (CPU, RAM, disk I/O, network I/O) + disk-space context.
+- Historical storage with configurable retention; query-time downsampling for charts.
+- Rule-based anomaly detection producing persisted episodes.
+- A local browser dashboard served by the same application process.
+- Documentation set (this document plus the twelve companion documents).
+
+### 3.2 Out of scope (explicit non-goals)
+
+| Out of scope | Reason |
+|---|---|
+| Multi-host / distributed monitoring, central aggregation | Contradicts "single machine" scope; needs service discovery and auth |
+| Authentication, TLS, multi-user accounts | Tool binds to `127.0.0.1` by default; a course demo does not justify an auth system |
+| Per-process disk and network attribution | Not available portably without ETW/eBPF; see §7 |
+| GPU, temperature, fan, battery telemetry | `psutil.sensors_*` is absent or unreliable on Windows |
+| Alert delivery (email, Slack, SMS, desktop notifications) | Detection is in scope; *delivery* is an optional enhancement (OE-05) |
+| Cloud/remote storage, Prometheus/Grafana/ELK integration | Unnecessary infrastructure for a single-machine course project |
+| Long-term capacity planning, forecasting, ML anomaly models | Out of objective OBJ-4's deterministic, auditable definition |
+| Mobile app, user accounts, RBAC | Not related to the objectives |
+| Log ingestion other than the application's own samples/events | Not a log management product |
+
+### 3.3 Essential vs. optional features
+
+**Essential (required for a passing deliverable).** FR-01 … FR-19 in §5.1.
+
+**Optional enhancements (only after all essential features and tests pass).** OE-01 … OE-09 in §5.3.
+Each optional item names the phase in which it may be attempted and the risk it adds. Any optional item
+that is not completed must be listed as "not implemented" in `README.md`, not silently omitted.
+
+## 4. Target operating system and platform limitations
+
+### 4.1 Target matrix
+
+| Platform | Role | Support level |
+|---|---|---|
+| Windows 11 (x86-64) | **Primary development and acceptance platform** | Fully supported and tested |
+| Windows 10 (x86-64) | Same backends as 11 | Supported (not part of the acceptance run) |
+| Linux (x86-64, `/proc` available) | Secondary | Supported; disk I/O works via `/proc/diskstats` |
+| macOS (Apple silicon / Intel) | Best effort | CPU/RAM/network supported; **disk I/O unavailable** |
+| WSL2 / containers | Self-hosted demo only | Metrics reflect the VM/container view; cgroup-aware collection is out of scope (OE-09) |
+
+The reference machine used for all performance targets in this document is the development machine
+reported by `resmon probe`:
+
+| Property | Value |
+|---|---|
+| OS | Windows 11, AMD64 |
+| Python | 3.13.5 |
+| psutil | 7.2.2 |
+| Logical / physical cores | 12 / 8 |
+
+Performance numbers in §6 are **targets and estimates**, not measurements. Any number that has not been
+measured is labelled `(estimate)` or `(target)`. Phase 2 of `IMPLEMENTATION_PLAN.md` replaces the
+estimates with measurements in `TESTING_PLAN.md` results.
+
+### 4.2 Platform-specific limitations that the design must handle
+
+These were verified against psutil 7.2.2 on the reference machine unless marked "(documented)".
+
+| ID | Limitation | Impact | Mitigation (normative) |
+|---|---|---|---|
+| L-01 | `psutil.cpu_percent(interval=None)` returns `0.0` on the first call because it needs a previous reading to diff against (verified) | First sample would show a fake 0% CPU | Prime every `cpu_percent` handle once at startup and discard that value (RC-07) |
+| L-02 | Windows has no `/proc`; CPU time comes from PDH/`NtQuerySystemInformation` counters with snapshot granularity | Sub-second intervals are less stable; very short intervals quantize | Minimum sampling interval enforced at 500 ms; default 1000 ms |
+| L-03 | Windows `disk_io_counters(perdisk=True)` reports physical drives (e.g. `PhysicalDrive0`), not mount points (verified) | Display names differ from `C:\`; no per-partition I/O | Label disk I/O as system-wide block-device throughput; map names as reported |
+| L-04 | Windows `net_io_counters` includes `Loopback Pseudo-Interface 1` and virtual adapters (VPN, Bluetooth, WSL) (verified) | Totals include loopback traffic and duplicate virtual traffic | Totals are documented as "all interfaces as reported by the OS"; per-interface breakdown is optional (OE-04) |
+| L-05 | Windows `getloadavg()` returns `(0.0, 0.0, 0.0)` on the reference machine (verified) | Load average is meaningless on Windows | Load average is **not** a dashboard metric and is not stored |
+| L-06 | macOS: `psutil.disk_io_counters()` is not implemented (documented) | Disk I/O panel cannot show data | Metric marked `unavailable`; UI and API expose a degraded state, no crash (FR-16) |
+| L-07 | Per-process disk/network I/O is not portable without eBPF/ETW | Cannot attribute I/O to a process | Explicit non-goal; process attribution limited to CPU/RSS (OE-01) |
+| L-08 | Per-process properties (`cpu_percent`, `exe`, `cmdline`) can raise `AccessDenied` for protected processes | Optional process list could crash the sampler | Exceptions are caught per process and the process is skipped |
+| L-09 | System counters can reset (adapter re-enable, VPN reconnect, device reinstall, container restart) | Negative deltas produce nonsense rates | Negative delta → rate recorded as `0` and a `counter_reset` warning is logged (RC-09) |
+| L-10 | Wall clock can move (NTP step, manual change); sleep/hibernate freezes the sampler | A long gap would be divided by a small interval and reported as a spike | Rates use monotonic time; a gap > 3 × interval marks the sample `is_gap=1`, stores `NULL` rates, and closes open episodes (RC-08) |
+| L-11 | Reading counters itself costs CPU time | Monitoring overhead distorts the measurement | Overhead target NFR-01; overhead is measured and reported, not claimed |
+| L-12 | Virtualized/cloud machines expose synthetic devices and shared CPUs | Absolute values are host-dependent | Thresholds are configurable per machine (AD-06); defaults are documented as generic |
+
+## 5. Requirements
+
+Identifiers are stable and referenced by `SYSTEM_ARCHITECTURE.md`, `API_SPECIFICATION.md`,
+`IMPLEMENTATION_PLAN.md`, and `TESTING_PLAN.md`.
+
+### 5.1 Functional requirements
+
+| ID | Requirement | Priority | Phase |
+|---|---|---|---|
+| FR-01 | Sample CPU utilization as a percentage of total logical capacity at the configured interval, with a valid first sample after priming | Must | 1 |
+| FR-02 | Sample memory `used`, `available`, `total`, and swap `used` in bytes | Must | 1 |
+| FR-03 | Sample system-wide disk read/write throughput in bytes per second, derived from counter deltas | Must | 1 |
+| FR-04 | Sample disk-space occupancy (used/total bytes) for one configured path (default: the volume containing the database) | Must | 1 |
+| FR-05 | Sample system-wide network sent/received throughput in bytes per second, derived from counter deltas | Must | 1 |
+| FR-06 | Persist every accepted sample to SQLite with a UTC epoch-millisecond timestamp and the interval actually used | Must | 2 |
+| FR-07 | Record each collector run (start, end, host, platform, app/psutil versions, interval, exit reason) so gaps are explainable | Must | 2 |
+| FR-08 | Serve the most recent sample over HTTP for live display | Must | 4 |
+| FR-09 | Serve a historical series for a requested range, downsampling server-side to a bounded number of points | Must | 4 |
+| FR-10 | Detect sustained abnormal consumption using static thresholds and a rolling z-score, producing episodes with `started_at_ms`, `ended_at_ms`, `peak_value`, and the rule that fired | Must | 3 |
+| FR-11 | Persist anomaly episodes and never duplicate an open episode for the same rule | Must | 3 |
+| FR-12 | Serve anomaly episodes filtered by time range, metric, and open/closed status | Must | 4 |
+| FR-13 | Render live CPU, RAM, disk I/O, and network charts plus KPI tiles, updating at the configured refresh interval | Must | 5 |
+| FR-14 | Let the user switch the displayed window (5 m / 15 m / 1 h / 6 h / 24 h) and show the stored history for that window | Must | 5 |
+| FR-15 | Show currently active anomalies prominently and mark anomalies on the timeline and in a list | Must | 5 |
+| FR-16 | Display a metric as `unavailable` (with a reason) instead of a broken or empty chart when the platform cannot supply it | Must | 5 |
+| FR-17 | Prune rows older than the configured retention period, on a schedule and on demand | Must | 2 |
+| FR-18 | Read configuration from a TOML file with documented defaults; allow environment overrides for DB path and bind address | Must | 1 |
+| FR-19 | Provide a CLI: `probe`, `run`, `collect`, `serve`, `db init`, `db prune`, `db stats`, `db check` | Must | 1–2 |
+| FR-20 | Report collector health (last sample age, running/paused, DB writable) via the API and status bar | Should | 4 |
+| FR-21 | Recover from an unclean shutdown: open episodes from the previous run are closed with `end_reason = "shutdown_unknown"` at startup | Should | 3 |
+
+### 5.2 Non-functional requirements
+
+| ID | Requirement | Verification |
+|---|---|---|
+| NFR-01 | Collector overhead ≤ **1.0 % of one logical core on average** at 1 Hz on the reference machine | Measured in Phase 2 (see `TESTING_PLAN.md` T-PERF-01); the collector's own CPU time is recorded |
+| NFR-02 | Rate accuracy within **±10 %** of a known injected load (e.g. writing a fixed-size file, known-duration transfer) | Controlled test T-ACC-01 |
+| NFR-03 | Live display latency: newest sample visible in the UI within **1.5 × refresh interval** at p95 | T-E2E-02 |
+| NFR-04 | API p95 latency ≤ **150 ms** for a 1-hour window at 1 Hz (≤ 1200 returned points) on the reference machine | T-PERF-02 |
+| NFR-05 | First sample available within **3 s** of process start | T-START-01 |
+| NFR-06 | Storage bounded: with 7-day retention at 1 Hz, the database stays under **150 MB** (row-size estimate ≈ 12 MB/day; to be measured) | T-DB-04 |
+| NFR-07 | Collector survives a `psutil` exception for one metric: the sample is stored with that metric `NULL`, other metrics continue, and the failure is counted | T-ROB-01 |
+| NFR-08 | Abrupt termination (`SIGKILL`/`taskkill /F`) does not corrupt the database; it reopens cleanly | T-DB-03 |
+| NFR-09 | Runs without administrative elevation for all system-level metrics | T-PERM-01 |
+| NFR-10 | No outbound network access at runtime; all UI assets served locally so the demo works offline | Review + T-E2E-01 |
+| NFR-11 | Startup from a clean environment (Python 3.11+ present) in ≤ 10 minutes following `README.md` | T-SETUP-01 |
+| NFR-12 | Typed, lint-clean code (`ruff`), ≥ 70 % line coverage on `collector/`, `storage/`, and `anomaly/` | Phase gates |
+| NFR-13 | Deterministic tests: no test depends on real elapsed time or the host's real load; clocks and psutil snapshots are injected | Test design rule |
+
+### 5.3 Optional enhancements
+
+| ID | Enhancement | Value | Risk if attempted | Earliest phase |
+|---|---|---|---|---|
+| OE-01 | Top-5 processes by CPU and by RSS with share of total (CPU/RSS only) | Turns "which resource" into "which process" | Process enumeration cost and `AccessDenied` handling | 6 |
+| OE-02 | CSV/JSON export of a time range for the course report | Reusable evidence in the report | Low | 6 |
+| OE-03 | Per-core CPU breakdown (stacked or small multiples) | Shows imbalance the total hides | Adds payload size and chart count | 6 |
+| OE-04 | Per-interface network breakdown | Explains loopback/virtual-adapter inflation (L-04) | Naming/duplication confusing | 6 |
+| OE-05 | Threshold-only alert delivery (desktop notification or webhook) | Demonstrates eventing | Introduces outbound network + secrets | 7 |
+| OE-06 | Pause/resume collection from the dashboard | Convenient demo control | Needs a state endpoint + UI state | 7 |
+| OE-07 | Adaptive sampling (fast when anomalies are active) | Interesting scheduling trade-off | Makes intervals irregular → complicates rates and bucketing | 7 |
+| OE-08 | Container/cgroup-aware collection | Correct metrics inside containers | Requires platform-specific code paths | Not planned |
+| OE-09 | Multi-host aggregation | — | Violates scope §3.2 | Not planned |
+
+Optional items may be attempted **only** after the current phase's completion criteria are met, and must
+not change any essential interface.
+
+---
+
+## 6. Normative parameters (defaults)
+
+These values are normative. Any document or code that uses a different value is wrong. Every value is
+configurable; the configuration key is given so `TECH_STACK.md`, `DATABASE_DESIGN.md`,
+`ANOMALY_DETECTION.md`, and `API_SPECIFICATION.md` can refer to it.
+
+| ID | Parameter | Default | Config key | Notes |
+|---|---|---|---|---|
+| P-01 | Sampling interval | **1000 ms** | `collector.interval_ms` | Allowed 500–10000 ms; stored per sample |
+| P-02 | Database file | `data/resmon.db` | `storage.path` | Override: `RESMON_DB_PATH` |
+| P-03 | HTTP bind | `127.0.0.1:8000` | `api.host`, `api.port` | Loopback only by default |
+| P-04 | Live refresh interval (UI) | **1000 ms** | `api.ui_refresh_ms` | User-selectable 1000/2000/5000 ms |
+| P-05 | Default dashboard window | 5 minutes | — | UI state only, not stored |
+| P-06 | Sample retention | **7 days** (168 h) | `storage.retention_days.samples` | Pruned hourly and on demand |
+| P-07 | Anomaly event retention | **90 days** | `storage.retention_days.events` | Separate from samples |
+| P-08 | Collector run retention | **90 days** | `storage.retention_days.runs` | |
+| P-09 | Prune interval | 3600 s | `storage.prune_interval_s` | Plus a prune at startup |
+| P-10 | Max points per chart series | **1200** | `api.max_points` | Exceeding it triggers auto-bucketing |
+| P-11 | Rate baseline gap threshold | **3 × interval** | `collector.gap_factor` | Larger gap ⇒ `is_gap = 1`, rates `NULL` |
+| P-12 | Static CPU threshold | **85 %** | `anomaly.cpu.threshold_pct` | |
+| P-13 | Static RAM threshold | **90 %** | `anomaly.memory.threshold_pct` | |
+| P-14 | Static disk read threshold | **20 MiB/s** | `anomaly.disk.read_threshold_bps` | Per direction |
+| P-15 | Static disk write threshold | **20 MiB/s** | `anomaly.disk.write_threshold_bps` | Per direction |
+| P-16 | Static network sent threshold | **5 MiB/s** | `anomaly.network.sent_threshold_bps` | Calibrate per machine |
+| P-17 | Static network received threshold | **5 MiB/s** | `anomaly.network.recv_threshold_bps` | Calibrate per machine |
+| P-18 | Trigger persistence | **3 consecutive samples** | `anomaly.trigger_samples` | At 1 Hz ≈ 3 s |
+| P-19 | Clear persistence | **5 consecutive samples** | `anomaly.clear_samples` | Hysteresis |
+| P-20 | Clear margin (percent metrics) | **5 percentage points** | `anomaly.clear_margin_pct` | value < threshold − 5 |
+| P-21 | Clear margin (rate metrics) | **20 %** of threshold | `anomaly.clear_margin_ratio` | value < threshold × 0.8 |
+| P-22 | Z-score window | **300 samples** (5 min at 1 Hz) | `anomaly.zscore.window` | |
+| P-23 | Z-score multiplier | **3.0** | `anomaly.zscore.k` | |
+| P-24 | Z-score minimum samples | **60** | `anomaly.zscore.min_samples` | |
+| P-25 | Z-score evaluation warmup | **60 samples** for evaluation; **300** for a full baseline | implied by P-22/P-24 | No `zscore` episode before P-24 samples; statistics stabilise once the window is full |
+| P-26 | Severity: critical | static rule exceeded by **≥ 10 points** (percent) or **≥ 2 ×** threshold (rates) | fixed | Otherwise `warning` |
+| P-27 | UTC storage precision | epoch **milliseconds** | — | One sample per `ts_ms` |
+| P-28 | Byte-unit display | **binary** (KiB/MiB/GiB, 1024-based) | — | Stored as bytes, always |
+| P-29 | API base path | `/api/v1` | — | |
+| P-30 | Log file | `logs/resmon.log` | `logging.path` | Rotating, 5 × 2 MiB |
+| P-31 | Disk-space path monitored | volume containing the database file (e.g. `D:\` when the DB is on `D:`) | `collector.disk_space_path` | One path; full disk-space table is out of scope |
+| P-32 | Z-score meaningful-value floor (per metric) | CPU 25 %, RAM 70 %, disk read/write 5 MiB/s, net sent/recv 2 MiB/s | `anomaly.zscore.min_value.<metric>` | Prevents z-score alerts on trivially small values in very stable series |
+
+## 7. Units, timestamps, and data conventions
+
+These conventions are mandatory in the database, the API, and the UI. Mismatches between them are a
+defect.
+
+| Quantity | Storage unit | API representation | Display |
+|---|---|---|---|
+| Timestamp | `INTEGER` epoch **milliseconds, UTC** (`ts_ms`) | ISO-8601 UTC string **and** `ts_ms` integer | Local time, 24 h clock, `HH:MM:SS` |
+| CPU utilization | `REAL` percent of total logical capacity, 0–100 | number 0–100, rounded to 1 decimal | `57.5 %` |
+| Memory / disk space | `INTEGER` bytes | integer bytes | `9.4 GiB` (binary, 1 decimal) |
+| Disk / network throughput | `REAL` bytes per second | number, bytes/s | `12.3 MiB/s` |
+| Interval | `INTEGER` milliseconds | integer ms | not shown |
+| Anomaly threshold / peak | same unit as the metric | number | same as metric |
+| Missing value | `NULL` in SQLite | `null` in JSON | `unavailable` (never `0`) |
+
+Conventions:
+
+- **Never store a percentage for memory or disk space.** Store bytes; compute the percentage at the
+  presentation layer from the same two numbers, so the ratio is always internally consistent.
+- **Never store a cumulative counter.** Store only rates (bytes/s) and instantaneous percentages.
+  Cumulative values restart, overflow, and are meaningless to a reader.
+- **`0` means measured zero. `NULL`/`null` means not measured.** The UI must not render `null` as `0`,
+  because that would report "no disk I/O" on macOS where the metric does not exist.
+- Averages over a bucket are arithmetic means **including** `NULL` exclusion (SQLite `AVG` ignores
+  `NULL`); a bucket with no non-`NULL` values stays `NULL`.
+
+### 7.1 Timestamp semantics
+
+- `ts_ms` is the **wall-clock time at which the sample was completed** (after all counters were read),
+  truncated to milliseconds, in UTC. It is used for storage and display.
+- Rate computation uses `time.monotonic_ns()` deltas, never wall-clock deltas. This makes rates immune to
+  NTP steps (L-10) while keeping the stored timeline human-readable.
+- A run whose samples are separated by more than P-11 is treated as gapped: the row is stored with
+  `is_gap = 1` and `NULL` rates rather than a fabricated spike.
+- Duplicate `ts_ms` (possible if the clock steps backwards) is resolved by keeping the first row and
+  logging a `duplicate_timestamp` warning; the second sample is counted as `sample_skipped`.
+
+### 7.2 Data retention rules
+
+- Pruning deletes rows with `ts_ms < now_ms − retention_days × 86_400_000`.
+- Anomaly episodes are pruned by `started_at_ms`; **open episodes are never pruned** (an open episode is
+  live state, not history).
+- Pruning runs at startup and every P-09 seconds; it runs in short chunked transactions under
+  `busy_timeout` (see `DATABASE_DESIGN.md` §4/§7) and must not block sampling.
+- Retention 0 disables pruning for that table. `db prune --dry-run` reports what would be deleted.
+- Pruning is not VACUUM by default; `db prune --vacuum` optionally reclaims file space (documented as
+  slow, offline operation).
+
+## 8. Acceptance criteria
+
+A criterion is only "met" with evidence (a test result, a command output, or a screenshot path recorded in
+the test log). "It seemed to work" is not evidence.
+
+| AC | Criterion | Evidence |
+|---|---|---|
+| AC-01 | After `resmon run`, a new row appears in `samples` roughly every 1000 ms and `ts_ms` increases monotonically | T-COL-01 |
+| AC-02 | CPU, RAM, disk, and network values are plausible against an independent reference (Task Manager / `typeperf` / `vmstat`) within the stated accuracy | T-ACC-01 |
+| AC-03 | The dashboard shows all four live charts updating without a page reload; the newest point is ≤ 1.5 × refresh old at p95 | T-E2E-02 |
+| AC-04 | Selecting a window loads stored history for that range, including after a process restart (data survived) | T-E2E-03 |
+| AC-05 | A sustained CPU load above the threshold creates exactly **one** episode, which closes after load stops | T-ANOM-02 |
+| AC-06 | Killing and restarting the app loses no committed sample and corrupts no data | T-DB-03 |
+| AC-07 | A collector gap (stop ≥ 5 s, restart) produces `is_gap = 1` rows with `NULL` rates, no spike in charts | T-COL-03 |
+| AC-08 | On macOS, the disk chart shows `unavailable` with a reason and the rest of the dashboard works | T-PLAT-02 |
+| AC-09 | Old rows are pruned per policy; open episodes survive pruning | T-DB-05 |
+| AC-10 | `README.md` setup instructions work end-to-end on a clean machine within 10 minutes | T-SETUP-01 |
+| AC-11 | Ruff and the documented test suite pass; coverage ≥ 70 % on core modules | Phase gates |
+| AC-12 | Every document in this set is internally consistent with §6 and §7 | Documentation review (phase 0 gate) |
+
+## 9. Edge cases
+
+Each case has a defined behavior. Behavior not listed here must be decided and added, not improvised.
+
+| ID | Edge case | Required behavior |
+|---|---|---|
+| E-01 | First sample after startup (no previous counters) | CPU primed (L-01); rates `NULL`; row stored with `is_gap = 0` |
+| E-02 | Interval longer than requested (slow machine, GC pause) | Store the **actual** interval in `interval_ms`; rates use actual monotonic delta |
+| E-03 | Counter reset / adapter reconnect (negative delta) | Rate `0`, log `counter_reset`, increment `metric_errors` |
+| E-04 | System sleep/hibernate (gap > 3 × interval) | `is_gap = 1`, rates `NULL`, close open episodes with `end_reason = "collector_gap"` |
+| E-05 | Disk I/O unsupported (macOS) | `NULL` disk rates forever on that platform; API reports `unavailable` + reason |
+| E-06 | Database file unwritable / disk full | Log fatal, stop the collector, API `/health` returns `degraded`, UI shows an error banner; no retry loop that spams writes |
+| E-07 | Database locked by another process | Respect `busy_timeout`; on final failure skip the sample and count it (never crash the loop) |
+| E-08 | Clock step backwards | First row for a `ts_ms` wins; later duplicate skipped with a warning (E-02/§7.1) |
+| E-09 | Two app instances on the same DB | Second instance detects the open run via lock/write check and refuses to start the collector (documented; not supported) |
+| E-10 | Anomaly active when the app stops | Next start closes it with `end_reason = "shutdown_unknown"` (FR-21) |
+| E-11 | Threshold held exactly at the boundary | `>=` triggers; clearing requires the margin (P-20/P-21), so a value oscillating at the threshold does not flap |
+| E-12 | Extremely high values (counter underflow, division by tiny delta) | Values are clamped to a documented ceiling and logged; no `inf`/`NaN` reaches storage |
+| E-13 | Window requested larger than retention | API returns available data plus `retention_limited: true`; no error |
+| E-14 | Range with no data points | API returns `200` with an empty array and `bucket_applied`; UI shows "no data in range" |
+| E-15 | `from > to` or invalid parameters | `400` with a structured error; never a 500 |
+| E-16 | Browser tab hidden / laptop asleep (client side) | Charts resume on visibility; no unbounded request backlog |
+| E-17 | Multiple browser tabs open | Each polls independently; server is read-only for these endpoints; no extra collector work |
+| E-18 | Permissions denied for optional process info | Skip that process; never fail the sample (L-08) |
+
+## 10. Risks
+
+| ID | Risk | Likelihood | Impact | Mitigation | Owner action |
+|---|---|---|---|---|---|
+| R-01 | psutil behavior differs from documentation on the acceptance machine | Medium | Medium | `probe` command is the first deliverable; platform matrix is validated in Phase 1 | Run `probe` on the demo machine before Phase 2 |
+| R-02 | Anomaly thresholds are miscalibrated for the demo machine and never fire (or fire constantly) | High | High | Configurable thresholds; a synthetic load script generates known load for the demo (T-ANOM-04); calibration step in Phase 3 | Calibrate and record values in `DECISIONS.md` |
+| R-03 | Short-interval CPU measurement is noisy on Windows (L-02) | Medium | Medium | 1 Hz default, minimum 500 ms, 3-sample trigger requirement | Document noise in the report |
+| R-04 | Scope creep into multi-host/auth/alerting | Medium | High | §3.2 non-goals; optional items gated by phase | Refer to §3.2 when tempted |
+| R-05 | Charts become slow with large ranges | Medium | Medium | Server-side bucketing (P-10), enforced point cap | Verify T-PERF-02 |
+| R-06 | SQLite write contention between collector and API reads | Low | Medium | WAL mode, single writer thread, short transactions | Verify T-PERF-01 |
+| R-07 | Demo fails because the machine is idle and nothing interesting is shown | Medium | Medium | Synthetic load script; replay of stored history; controlled anomaly demo script | Prepare demo script in Phase 7 |
+| R-08 | Time spent on UI polish displaces core correctness | Medium | High | Phase order: collection → storage → detection → API → UI | Enforce phase gates |
+| R-09 | macOS disk limitation discovered late during the demo | Low | Medium | Degraded state is a Phase 5 acceptance criterion, not an afterthought | T-PLAT-02 |
+| R-10 | Course report needs numbers not yet measured | Medium | Low | `(estimate)` labels; measurements added in Phase 2 and 7 | Update docs with real values |
+
+## 11. Expected outcomes / deliverables
+
+1. A runnable local application (`python -m resmon run`) that starts collection and the dashboard.
+2. A SQLite database containing at least one realistic recorded session with both normal and abnormal
+   periods, usable as report evidence.
+3. A dashboard demonstrating live gauges/charts, historical windows, and anomaly markers.
+4. This documentation set, consistent and reviewed, with a decision log.
+5. A test suite and a test log with the acceptance criteria results.
+6. A short demonstration procedure (in `README.md`) that takes < 5 minutes.
+
+## 12. Assumptions
+
+| ID | Assumption | If false |
+|---|---|---|
+| A-01 | The evaluation machine is the developer's Windows 11 laptop (12 logical cores) | Re-run calibration; thresholds are configurable |
+| A-02 | Python 3.11+ can be installed and packages installed from PyPI at setup time | Vendor wheels; document offline install |
+| A-03 | No administrative privileges are available during the demo | All required metrics work unelevated (NFR-09); validate in Phase 1 |
+| A-04 | A modern browser (Chromium/Firefox) is available for the dashboard | Charts require canvas + ES2020 |
+| A-05 | The demo machine has at least 4 GB free disk for the database | Retention limits growth; lower retention if needed |
+| A-06 | Only one instance of the application runs at a time | E-09: second instance refuses to start the collector |
+
+## 13. Open decisions
+
+Unresolved items are marked here rather than silently assumed. Each must be closed (with a decision
+recorded in `DECISIONS.md`) or explicitly deferred before the phase that needs it.
+
+| ID | Question | Current proposal | Blocks | Needed by |
+|---|---|---|---|---|
+| O-01 | Is per-process attribution (OE-01) required by the course rubric or a nice-to-have? | Nice-to-have; attempt in Phase 6 | NFR/FR set, dashboard layout | Phase 6 |
+| O-02 | Are 7-day sample retention and 1 Hz sampling acceptable, or does the report require multi-week history? | 7 days at 1 Hz | Storage estimate, prune defaults | Phase 2 |
+| O-03 | What counts as "abnormal" for grading — must every rule family (threshold and z-score) fire in the demo? | Demonstrate threshold rules for all four metrics; z-score demonstrated on CPU | Demo script, calibration | Phase 3 |
+| O-04 | Should the deliverable include CSV export for the report (OE-02)? | Yes if time allows | Phase 6 scope | Phase 6 |
+| O-05 | Is macOS support actually needed for the demo, or is Windows-only acceptable? | Windows acceptance, macOS degradation documented | Phase 5 degraded-state work | Phase 1 |
+| O-06 | Which license applies to the repository? | Not chosen; course submission only | Repository metadata | Phase 0 |
+
+## 14. Definition of done (project level)
+
+The project is done when: all Must requirements are implemented and demonstrated; all acceptance criteria
+have recorded evidence; the test suite passes on the acceptance platform; every document reflects the
+implemented behavior; open decisions are closed or explicitly deferred; and the README lets a stranger run
+the app and reproduce the demo.
+
+## 15. Document map
+
+| Document | Purpose |
+|---|---|
+| `PROJECT_SPECIFICATION.md` | **Master.** Problem, scope, requirements, parameters, acceptance criteria |
+| `TECH_STACK.md` | Evaluated alternatives and selected technologies, with reasons |
+| `SYSTEM_ARCHITECTURE.md` | Components, responsibilities, concurrency model, data flow, failure behavior |
+| `RESOURCE_COLLECTION.md` | Per-metric sources, formulas, units, priming, gaps, error handling |
+| `DATABASE_DESIGN.md` | Schema, indexes, migrations, retention SQL, query patterns |
+| `DASHBOARD_SPECIFICATION.md` | Screens, panels, states, interaction, accessibility, visual rules |
+| `ANOMALY_DETECTION.md` | Rules, algorithm, state machine, severity, calibration, limitations |
+| `API_SPECIFICATION.md` | REST endpoints, parameters, payloads, error format |
+| `IMPLEMENTATION_PLAN.md` | Phases, dependencies, deliverables, completion criteria |
+| `TESTING_PLAN.md` | Test levels, cases by ID, performance/accuracy methods, evidence log |
+| `DEPLOYMENT.md` | Setup, run modes, configuration, packaging, operations runbook |
+| `README.md` | Orientation, quickstart, doc index, status |
+| `DECISIONS.md` | Decision log (ADR-lite) and resolved open questions |
+| `CHANGELOG.md` | Version history of the application and the documentation set |
