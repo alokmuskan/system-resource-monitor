@@ -4,7 +4,7 @@
 |---|---|
 | Document status | Draft for review |
 | Version | 0.1.0 |
-| Depends on | `PROJECT_SPECIFICATION.md` (FR/NFR, P-01…P-30), `TECH_STACK.md` (selected technologies) |
+| Depends on | `PROJECT_SPECIFICATION.md` (FR/NFR, P-01…P-32, C-01…C-03), `TECH_STACK.md` (selected technologies) |
 | Last updated | 2026-10-25 |
 
 ---
@@ -118,6 +118,7 @@ system-resource-monitor/
 │   ├── test_db.py
 │   ├── test_repository.py
 │   ├── test_api.py
+│   ├── test_static.py         # assets served locally, no CDN references
 │   └── test_cli.py
 ├── data/                      # runtime database (git-ignored)
 ├── logs/                      # runtime logs (git-ignored)
@@ -139,7 +140,7 @@ system-resource-monitor/
 | SQLite writer | The collector thread owns the **only** write connection, created inside that thread. It writes batches in one transaction per flush. |
 | SQLite readers | API handlers open a **read-only** connection per request (`file:…?mode=ro` URI), use it, and close it. Cheap (tens of microseconds) and avoids cross-thread connection sharing (Python's `sqlite3` does not allow it by default). |
 | No shared mutable state | The collector's in-memory ring buffer is **not** read by the API. The API reads the database, so there is no lock, no copy, and no torn state to reason about. |
-| Startup order | Validate config → open/create DB → migrate → close stale runs → seed detector from DB → prime psutil → start prune job → start collector thread → start Uvicorn. The first sample exists before the server accepts requests in `run` mode. |
+| Startup order | Validate config → open/create DB → migrate → close stale runs and stale episodes → seed detector from DB → prime psutil → start prune job → start collector thread → **wait up to 3 s for the first sample** (NFR-05) → start Uvicorn. In `run` mode the dashboard normally finds a sample on its first poll; if none arrives within 3 s the server starts anyway and `/health` reports the stall, so a hung collector is diagnosable instead of blocking startup forever. |
 | Shutdown order | Stop accepting requests → signal the collector thread → final flush → write `collector_runs.ended_at_ms` and `exit_reason` → close write connection. On `SIGKILL` none of this runs; WAL recovers (NFR-08) and the next start repairs the run record (E-10). |
 | Blocking work in the event loop | Never: psutil calls happen only in the collector thread. API handlers touch only SQLite (indexed reads). `psutil` is not called by request handlers in v1 (top-process attribution, OE-01, would use a cached snapshot). |
 | Cadence accuracy | Sleep until `next_deadline` computed from the monotonic clock, not `sleep(interval)`, so drift does not accumulate. If the loop falls behind by more than one interval, it skips missed ticks instead of running them back-to-back (E-02). |
@@ -161,7 +162,9 @@ while not stopped:
     if buffer_age >= flush_interval_ms: flush(buffer)      # one transaction
     counters_prev, t_prev = raw, t_now
 finally:
-    flush(buffer); close_open_episodes(reason="collector_stop"); finish_run()
+    flush(buffer)
+    close_open_episodes(reason="shutdown_unknown")   # must be a legal end_reason (DATABASE_DESIGN §3)
+    finish_run(exit_reason="signal")
 ```
 
 The **live display path does not depend on the flush interval**: the API reads committed rows, and the flush
@@ -256,7 +259,8 @@ fabrication. Fresh windows are then seeded from stored history for the z-score s
 |---|---|---|---|
 | One metric raises in psutil | `try/except` per metric in `metrics.py` | That field is `NULL` for the sample; `metric_errors` counter increments; error logged once per metric per run at `WARNING`, then rate-limited | Chart line has a gap; status bar shows "disk I/O unavailable" |
 | Counter reset (negative delta) | `delta < 0` in `rates.py` | Rate `0`, `counter_reset` warning, sample kept (`is_gap = 0`) | Brief dip to 0, not a spike |
-| Collector stalled / crashed | `/health` compares `last_ts_ms` with now | `collector.state = "stalled"` when age > max(3 × interval, 5 s) | Status bar turns amber with the age of the last sample |
+| Collector stalled (slow loop, blocked write) | `/health` compares `last_ts_ms` with now | `collector.state = "stalled"` when age > max(3 × interval, 5 s) | Status bar turns amber with the age of the last sample |
+| Collector thread dies (unhandled exception outside the per-metric guards) | Thread ends; `last_ts_ms` ages | The traceback is logged and the thread exits; `/health` moves to `stalled`. There is **no automatic restart** in v1, consistent with E-06's rule that a failing loop must stop rather than spin; the operator restarts the process, which repairs the run and episode rows at startup. A silent supervisor would hide a repeating bug and duplicate run records | Status bar amber; log has the traceback; restart is the documented remedy |
 | DB write fails (locked) | `sqlite3.OperationalError` after `busy_timeout` | Sample dropped, counter incremented, loop continues (E-07) | Gap appears; health shows write errors |
 | DB unwritable / disk full | Fatal on startup or repeated write failure | Collector stops; `/health` reports `degraded` and the reason | Red banner: "storage unavailable"; history still viewable read-only |
 | Process killed | Nothing | WAL recovery on next start; open episodes closed with `shutdown_unknown` (E-10) | One gap in the chart; no corruption |

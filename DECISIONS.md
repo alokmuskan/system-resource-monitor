@@ -41,6 +41,10 @@ Status values: `Accepted` · `Pending` (chosen but not yet validated by implemen
 | D-019 | Close orphan episodes at startup with `shutdown_unknown` | Accepted |
 | D-020 | Documentation-first, spec-as-master workflow | Accepted |
 | D-021 | Localhost-only, read-only API, no authentication | Accepted |
+| D-022 | No z-score warmup indicator in the dashboard (v1) | Accepted |
+| D-023 | Second-instance detection via the open `collector_runs` row | Accepted |
+| D-024 | Clamp `ts_ms` when the wall clock regresses | Accepted |
+| D-025 | macOS stays best-effort; no additional work (closes O-05) | Accepted |
 
 ---
 
@@ -72,7 +76,7 @@ prevents parallel sampling, which is irrelevant because one sampling thread is u
 
 **Options.** psutil; direct `/proc` parsing; `pywin32`/PDH; WMI; shelling out to `typeperf`/`wmic`.
 
-**Decision.** psutil 7.x, with platform limitations documented (L-01…L-08) and verified on the reference
+**Decision.** psutil 7.x, with platform limitations documented (L-01…L-12) and verified on the reference
 machine.
 
 **Consequences.** (+) One API, cumulative counters that match the pedagogical model, no admin rights.
@@ -456,9 +460,103 @@ network; not multi-user. Documented in `DEPLOYMENT.md` §7 and specification §3
 
 ---
 
+## D-022 — No z-score warmup indicator in the dashboard (v1)
+
+**Date.** 2026-10-25 · **Status.** Accepted
+
+**Context.** `ANOMALY_DETECTION.md` §6.1 claimed the UI shows "warming up (n/300)" while the dashboard marked it
+optional and `/api/v1/health` had no field for it. The fill level lives in detector memory; the API reads the
+database only, and in `serve` mode there is no detector at all.
+
+**Options.** Add a warmup field to `/health` fed from collector memory; derive a count from stored samples; show
+nothing in v1.
+
+**Decision.** Show nothing in v1. The claim is removed from `ANOMALY_DETECTION.md`; `resmon db stats` reports how
+many samples exist per metric, which is what calibration needs.
+
+**Consequences.** (+) No endpoint that lies in `serve` mode and no new API surface for a cosmetic gain. (−) A
+quiet first minute is not explained in the UI; a viewer may briefly think the detector is dead. Adding it later
+requires an in-process probe plus a null-valued fallback in `serve` mode.
+
+**Related.** `ANOMALY_DETECTION.md` §6.1, `DASHBOARD_SPECIFICATION.md` §5/§11.
+
+---
+
+## D-023 — Second-instance detection via the open `collector_runs` row
+
+**Date.** 2026-10-25 · **Status.** Accepted
+
+**Context.** E-09 and A-06 promise that a second instance refuses to start the collector, but no mechanism was
+specified, leaving implementation to guess. Two collectors on one database would double the sampling and race on
+the partial unique index.
+
+**Options.** An OS-level file lock (`msvcrt.locking`/`fcntl.flock`, platform-specific); holding an exclusive
+SQLite transaction for the process lifetime (blocks all writes, including pruning); probing whether the HTTP port
+is bound (only meaningful in `run` mode); an open-run row with a freshness test.
+
+**Decision.** At startup, *after* repairing orphan rows, the collector looks for another `collector_runs` row that
+is still open **and** whose newest sample is within 3 × interval. If one exists it exits with code 3 and a message
+naming the running instance. `serve` mode is exempt (it writes nothing).
+
+**Consequences.** (+) Cross-platform, no new dependency, reuses data the schema already stores, and a run left open
+by a killed process cannot block startup (repair closes it first, and a stale row fails the freshness test). (−) A
+simultaneous cold start can race through the check; both processes may sample until the next start. Accepted as a
+single-user tool, and documented in E-09 rather than papered over.
+
+**Related.** E-09, A-06, `DATABASE_DESIGN.md` §5.4, T-ROB-04.
+
+---
+
+## D-024 — Clamp `ts_ms` when the wall clock regresses
+
+**Date.** 2026-10-25 · **Status.** Accepted
+
+**Context.** AC-01 requires monotonically increasing `ts_ms`; the column is the primary key and the live query is
+`ORDER BY ts_ms DESC LIMIT 1`. A manual clock change, VM resume, or NTP step moves the wall clock backwards.
+Dedup only covered identical timestamps, not regression.
+
+**Options.** Store the regressed timestamp and accept out-of-order rows (breaks the PK and freezes `latest` on an
+older row); skip samples until the clock catches up (loses hours of data silently); clamp to the last timestamp
+plus one.
+
+**Decision.** Clamp: `ts_ms = last_stored_ts_ms + 1`, and log `clock_regression` with the measured step size.
+Rates are unaffected because they use `time.monotonic_ns()` (RC-05).
+
+**Consequences.** (+) The timeline stays monotonic, no PK collision, the dashboard keeps advancing. (−) During the
+skew the stored timestamps are shifted by at most the step size, so a 5-minute regression labels 5 minutes of
+samples up to 5 minutes late. The distortion is bounded, logged, and the alternative is worse; it is stated in the
+report rather than hidden.
+
+**Related.** `PROJECT_SPECIFICATION.md` §7.1, E-19, RC-05, T-COL-08.
+
+---
+
+## D-025 — macOS stays best-effort; no additional work (closes O-05)
+
+**Date.** 2026-10-25 · **Status.** Accepted
+
+**Context.** O-05 asked whether macOS support is actually needed for the demo or whether Windows-only is
+acceptable. The design already requires an honest degraded state (FR-16) regardless of platform.
+
+**Options.** Diligence: build and test on macOS (needs hardware); drop macOS from the matrix entirely; keep it
+best-effort with the documented degraded disk path.
+
+**Decision.** Windows 10/11 is the acceptance platform; Linux is supported through the same code path; macOS
+remains best-effort with CPU/RAM/network working and disk I/O reported `unsupported`. No macOS-specific work is
+scheduled and no macOS acceptance run is planned.
+
+**Consequences.** (+) No scope increase and no unverifiable claims. (−) macOS support is documented, not proven;
+AC-08/T-PLAT-02 are satisfied by the simulated `NotImplementedError`, which exercises the same code path but not a
+real Mac. Risk R-09 states this.
+
+**Related.** O-05, `PROJECT_SPECIFICATION.md` §4.1, L-06, `TESTING_PLAN.md` T-PLAT-02.
+
+---
+
 ## Open decisions (not yet decided)
 
-These are the same items as `PROJECT_SPECIFICATION.md` §13; IDs must stay aligned.
+These are the same items as `PROJECT_SPECIFICATION.md` §13; IDs must stay aligned. O-05 appears there as closed
+by D-025 and is therefore absent from this table.
 
 | ID | Question | Proposal | Blocks | Needed by | Status |
 |---|---|---|---|---|---|
@@ -466,13 +564,16 @@ These are the same items as `PROJECT_SPECIFICATION.md` §13; IDs must stay align
 | O-02 | Are 7-day retention and 1 Hz sampling enough for the report dataset? | Yes; revisit after learning report requirements | Storage estimate, D-015 | Phase 2 | Open |
 | O-03 | What must the demo prove about "abnormal"? | Every static rule demonstrated; z-score demonstrated on CPU | Calibration, demo script | Phase 3 | Open (calibration record in D-014) |
 | O-04 | Is CSV export needed (OE-02)? | Only if time remains after Phase 5 | Phase 6 scope | Phase 6 | Open |
-| O-05 | Is macOS support needed for the demo? | Windows acceptance; macOS degradation documented | Phase 5 degraded-state effort | Phase 1 | Open |
 | O-06 | Which license applies? | Not chosen; course submission only | Repository metadata | Phase 0 | Open |
 
 Resolved during documentation review (previously open, now closed):
 
 | Was | Resolution |
 |---|---|
+| Is macOS support required? (O-05) | D-025 — Windows acceptance; macOS degraded path retained, no extra work |
+| Should the UI show z-score warmup progress? | D-022 — not in v1; no honest API source |
+| How is a second instance detected? (E-09) | D-023 — open run row plus sample freshness |
+| What happens if the wall clock goes backwards? | D-024 — `ts_ms` clamped to last + 1, logged |
 | How should the UI learn the active thresholds? | D-016 (read-only `thresholds` in `/health`) |
 | Should disk-space warning colours be configurable? | D-017 (display-only constants) |
 | Should a restart continue an open episode? | D-019 (close with `shutdown_unknown`) |

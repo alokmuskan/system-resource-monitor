@@ -129,7 +129,7 @@ Guards applied in order (all specified in RC-04…RC-10):
 2. `dt_s > gap_factor × interval_s` (P-11, default 3×) → `is_gap = 1`; rates `NULL`.
 3. `delta < 0` (counter reset) → that rate is `0.0`; log `counter_reset`.
 4. Result `< 0` or non-finite → `NULL`.
-5. Result `> RATE_CEILING_BPS` (10 GiB/s) → clip to the ceiling and log `rate_clamped` (E-12).
+5. Result `> RATE_CEILING_BPS` (C-01, 10 GiB/s) → clip to the ceiling and log `rate_clamped` (E-12).
 
 **What this metric does and does not measure.** It measures traffic that reached the block device. Reads
 served from the page cache generate no device traffic, so a program reading the same 500 MiB file twice will
@@ -205,7 +205,7 @@ figure.
 | Cadence | Absolute deadlines from `time.monotonic_ns()`, not `sleep(interval)`; drift does not accumulate |
 | Ticks missed while behind | Skipped, not burst-replayed. Skipping produces a gap-detection decision on the next successful tick (RC-08) rather than a burst of near-zero-interval samples that would inflate rates |
 | Measured interval | `interval_ms = round((monotonic_now − monotonic_prev) / 1e6)`, stored per row, even when it differs from the request |
-| Windows timer granularity | Python's `time.sleep` on Windows is bounded by the system timer (~15.6 ms by default). Ticks are therefore accurate to about ±16 ms, which is < 2 % of a 1 s interval — acceptable and documented rather than hidden |
+| Timer resolution | Python 3.11+ uses high-resolution waitable timers on Windows, so the historical ~15.6 ms `time.sleep` quantization does **not** apply to this project's supported interpreters. Measured on the reference machine (Python 3.13.5): a 1 ms sleep overshoots by 0.61 ms median and 1.14 ms max. Tick jitter is therefore sub-millisecond to low-millisecond, dominated by scheduler noise and psutil call cost rather than the timer — which is why cadence still uses absolute deadlines (a small per-tick error would otherwise accumulate) rather than assuming precision |
 | Max drift tolerated | If a tick lands more than one full interval late, the loop resets its deadline to now and continues (§4.1 of `SYSTEM_ARCHITECTURE.md`) |
 | Collect ordering | CPU → memory → disk I/O → disk space → network, all within one tick, `ts_ms` taken **after** the last read (specification §7.1) |
 
@@ -214,7 +214,7 @@ quantization noise dominates the signal, and psutil's own documentation warns ab
 500 ms is the enforced floor, 1 s is the default, and NFR-01's budget assumes 1 s.
 
 **Disk space is read on a slower cadence.** Occupancy changes on human timescales. It is read every 30th
-tick (≈30 s at 1 Hz) and the last known value is repeated in intervening rows, so every row is
+tick (C-03, ≈30 s at 1 Hz) and the last known value is repeated in intervening rows, so every row is
 self-contained for charting and export. Rationale: `disk_usage` stats the filesystem, which is more
 expensive than reading counters.
 
@@ -301,11 +301,16 @@ first tick where it equals the configured interval.
 in rate arithmetic. This is what makes rates survive an NTP correction (L-10).
 
 **RC-06 — Values are clipped to physical bounds.** Percent values to `[0, 100]`; rates to
-`[0, RATE_CEILING_BPS]` with `RATE_CEILING_BPS = 10 × 1024³` (10 GiB/s). Clipping logs `rate_clamped` at
+`[0, RATE_CEILING_BPS]` with `RATE_CEILING_BPS` = C-01 (10 GiB/s). Clipping logs `rate_clamped` at
 `DEBUG` and increments `sample_clamps`. A value outside these bounds indicates a broken counter, and storing
 it would corrupt averages and z-scores.
 
 **RC-07 — CPU is primed once at startup**, before the first tick, and the priming value is discarded (L-01).
+The first tick must then be scheduled at least ~one interval after priming: `cpu_percent(interval=None)`
+called microseconds after the priming call measures a near-zero window and returns `0.0` again (measured on
+the reference machine), so priming followed by an immediate read is indistinguishable from not priming at all.
+In the sampling loop this is automatic (the first deadline is one interval away); in `resmon probe` it means
+the first row is printed after one interval, not at t=0.
 
 **RC-08 — Gaps are explicit.** If `dt > P-11` (the gap threshold, i.e. `gap_factor × configured_interval`,
 3 s by default) or `dt <= 0`:

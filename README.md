@@ -24,9 +24,10 @@ sleeps.
 | Implementation plan | Phased with completion criteria (`IMPLEMENTATION_PLAN.md`) |
 | Test plan | Case catalogue written, no case executed (`TESTING_PLAN.md`) |
 | Application code | **Not started** (`resmon/` does not exist yet) |
-| Open decisions | 6, listed in `DECISIONS.md` (O-01…O-06) |
+| Open decisions | 5, listed in `DECISIONS.md` (O-01…O-04, O-06) |
+| Documentation audit | Complete; findings and corrections recorded below and in `CHANGELOG.md` |
 
-The next step is **Phase 1 — collection core**, after the documentation review agrees the direction.
+The next step is **Phase 1 — collection core**, once the audit findings are approved.
 
 ---
 
@@ -71,7 +72,7 @@ comparison and rejected alternatives: `TECH_STACK.md`.
 
 ## Quickstart (target state, not runnable yet)
 
-Once Phase 2 lands, these commands are the whole setup:
+Once Phase 4 lands, these commands are the whole setup:
 
 ```bash
 python -m venv .venv
@@ -79,7 +80,7 @@ source .venv/Scripts/activate      # Windows (Git Bash); Linux/macOS: source .ve
 python -m pip install -r requirements.txt
 
 python -m resmon probe --count 3      # Phase 1: verify metrics, no DB, no browser
-python -m resmon run                  # Phase 2+: sample + serve the dashboard
+python -m resmon run                  # Phase 2 samples only; Phase 4 adds the dashboard
 ```
 
 Then open **http://127.0.0.1:8000**.
@@ -88,7 +89,7 @@ Then open **http://127.0.0.1:8000**.
 |---|---|---|
 | `resmon probe [--count N] [--json]` | Phase 1 | Print readings without touching the database |
 | `resmon collect` | Phase 2 | Collect and store only (no HTTP) |
-| `resmon run` | Phase 4 | Collect + serve the dashboard |
+| `resmon run` | Phase 2 (collector) / Phase 4 (dashboard) | Collect, and from Phase 4 serve the dashboard |
 | `resmon serve` | Phase 4 | Serve the dashboard from an existing database |
 | `resmon db init / stats / prune / check` | Phase 2 | Diagnose and maintain the database |
 

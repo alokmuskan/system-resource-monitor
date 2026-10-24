@@ -355,7 +355,7 @@ supervisor around a process that already manages its collector thread.
 | Secrets | None are used or stored |
 | Files served | Only `resmon/api/static/`; no path from a request is resolved to a filesystem path |
 | SQL | Parameterised only; no string-built queries |
-| Outbound traffic | None at runtime (NFR-10); the dashboard loads no external assets |
+| Outbound traffic | None at runtime (NFR-10); the dashboard loads no external assets. The single exception is `/docs`, whose Swagger UI assets come from a CDN — it is a development aid, never part of the dashboard. Set `api.docs_enabled = false` for a strictly offline session, or use `/openapi.json` instead (`API_SPECIFICATION.md` §1) |
 | Privileges | None required; the tool never modifies system settings (RC-12) |
 | Process data | Not collected in v1 (`api.expose_processes = false`); if OE-01 lands, command lines would be visible to any local user, so it stays opt-in |
 

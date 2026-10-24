@@ -49,7 +49,7 @@ Nothing implemented yet. Planned work, in order (see `IMPLEMENTATION_PLAN.md`):
   versioning policy, and the reason a separate API service is not needed.
 - `IMPLEMENTATION_PLAN.md` — eight phases with dependencies, deliverables, completion criteria, risks, milestone
   sequence, and a documentation consistency checklist.
-- `TESTING_PLAN.md` — test strategy, fixtures, 84 numbered cases across unit/integration/API/UI/E2E/performance/
+- `TESTING_PLAN.md` — test strategy, fixtures, 93 numbered cases across unit/integration/API/UI/E2E/performance/
   platform levels, manual procedures, coverage targets, acceptance traceability, and an empty results log.
 - `DEPLOYMENT.md` — install, full configuration reference, run modes, CLI reference, retention/backup/upgrade
   operations, optional autostart and container notes, troubleshooting table, demo checklist.
@@ -80,13 +80,57 @@ Nothing implemented yet. Planned work, in order (see `IMPLEMENTATION_PLAN.md`):
 - Sample retention estimate corrected to ≈ 12 MB/day, storage bound set to 150 MB at 7 days (NFR-06), after
   row-size arithmetic showed the earlier 10 MB/day figure was optimistic.
 
+### Revised during the documentation audit (2026-10-25)
+
+A full read of all 14 documents, re-checking every cross-reference, unit, default, and platform claim against the
+reference machine. No requirement, default, or schema was redesigned: the changes below are corrections, plus
+three additive clarifications (one `/system` field, the C-01…C-03 constants, edge case E-19). Each removes a
+contradiction or closes a gap that would otherwise have forced implementation guesses.
+
+- **Runtime defect:** the collector pseudocode in `SYSTEM_ARCHITECTURE.md` closed episodes with
+  `end_reason="collector_stop"`, a value the `anomaly_events` CHECK constraint rejects. Corrected to
+  `shutdown_unknown`, matching `ANOMALY_DETECTION.md` and FR-21.
+- **Missing repair SQL:** startup repair in `DATABASE_DESIGN.md` §5.4 covered runs but not episodes. Added, with a
+  `MAX(started_at_ms, …)` guard so an episode whose samples were pruned cannot violate
+  `ended_at_ms >= started_at_ms` and abort startup (new case T-DB-09).
+- **Unspecified constants:** the z-score σ floor and the 10 GiB/s rate ceiling were used normatively but appeared
+  in no parameter table, despite the rule that every value has an ID. Added as fixed guard constants
+  C-01…C-03 in `PROJECT_SPECIFICATION.md` §6.1 (with the disk-space sampling stride), explicitly not configurable.
+- **Wrong platform claim:** `RESOURCE_COLLECTION.md` asserted that `time.sleep` on Windows is quantised to
+  ~15.6 ms. Python 3.11+ uses high-resolution waitable timers: a 1 ms sleep overshoots by 0.61 ms median and
+  1.14 ms max here.
+- **Priming trap:** RC-07 explained priming but not that an immediate first read returns a second fabricated
+  `0.0` (also measured). The first tick must be one interval after priming; documented and added to Phase 1.
+- **Status precedence:** `/health` could report `degraded` and `stalled` for one failure. Precedence is now
+  specified (degraded → stalled → ok), `serve` mode skips the stall check, and the per-run counters and `run_id`
+  are defined as `0`/`null` there instead of being undefined (new case T-API-13).
+- **Lifecycle gaps:** E-09 promised that a second instance refuses to start but named no mechanism (now D-023); a
+  dead collector thread had detection but no defined outcome (documented: no auto-restart); the "first sample
+  before serving" guarantee had no timeout (now "wait up to 3 s").
+- **Dashboard states:** `resmon serve` yields `collector.state = stopped`, which the state matrix did not cover;
+  added and separated from the amber "stalled" alarm (new case T-UI-13).
+- **Identifier collision:** the dashboard used O-03 for z-score warmup while the specification uses O-03 for the
+  grading question. The warmup question is now D-022, and the claim that the UI shows "warming up (n/300)" is
+  removed because no API field could source it.
+- **Offline claim:** `/docs` loads Swagger UI from a CDN, contradicting an unqualified "no outbound traffic".
+  Documented as a development-only exception in `API_SPECIFICATION.md` §1 and `DEPLOYMENT.md` §7.
+- **Unit and field drift:** `detail.params.min_value_bps` was wrong for percent metrics (now `min_value`, in the
+  metric's own unit); `Gap_count` → `gap_count`; percent rounding is stated once and applied consistently, with
+  rates left unrounded so a 4 KiB/s trickle is not reported as `0`; `exit_reason` no longer advertises the
+  unwritable `killed` value; the read-only connection notes `uri=True`.
+- **Arithmetic and references:** companion-document count (twelve → thirteen), row-size breakdown in
+  `DATABASE_DESIGN.md` §8, `P-01…P-30` → `P-01…P-32`, a wrong section cross-reference in `TESTING_PLAN.md`, and
+  the case count (89 before the four added cases → 93).
+- **Decisions added:** D-022 (no warmup indicator), D-023 (second-instance detection), D-024 (clock-regression
+  clamp, with new edge case E-19), D-025 (macOS stays best-effort, closing O-05).
+
 ### Known limitations of this release
 
 - No code, no tests executed: every measurement in the documents is labelled as a target or an estimate.
 - Platform claims verified against psutil 7.2.2 on Windows 11 only; Linux and macOS behavior is documented from
   psutil's contract and must be confirmed in Phase 1.
-- Six decisions remain open (O-01…O-06) and are listed in `DECISIONS.md`; none blocks Phase 1 except O-06 (license),
-  which blocks only repository metadata.
+- Five decisions remain open (O-01…O-04, O-06) and are listed in `DECISIONS.md`; none blocks Phase 1 except O-06
+  (license), which blocks only repository metadata.
 
 ---
 

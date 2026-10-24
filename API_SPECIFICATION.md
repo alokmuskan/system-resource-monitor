@@ -26,16 +26,16 @@ process and no public/remote API**; the contract below is served by the same pro
 | Content type | `application/json; charset=utf-8` (UTF-8, no BOM) |
 | Timestamps in requests | **Epoch milliseconds as a decimal integer** (`from`, `to`, `bucket`). No ISO strings in query parameters: URLs then carry no timezone ambiguity or `+`/`:` encoding traps |
 | Timestamps in responses | Both `ts_ms` (integer, epoch ms UTC) and `ts_iso` (ISO-8601 UTC, e.g. `2026-10-25T09:14:03.250Z`). Clients use `ts_ms` for arithmetic and `ts_iso` for display/debugging |
-| Units in responses | Percent 0–100 (1 decimal where derived), bytes (integer), bytes/s (float). **No MiB/MB conversion in the API** — the UI formats (specification §7) |
+| Units in responses | Percent 0–100, rounded to 1 decimal (CPU as measured, memory and disk space derived server-side); bytes (integer); bytes/s (float, **unrounded** — a 1-decimal rate would quantise a 4 KiB/s trickle to `0.0`). **No MiB/MB conversion in the API** — the UI formats (specification §7) |
 | Missing values | JSON `null`, never `0`, never an omitted key (stable shape for the client) |
 | Naming | `snake_case` fields, plural resources, metric ids from `ANOMALY_DETECTION.md` §2 (`cpu`, `memory`, `disk_read`, `disk_write`, `net_sent`, `net_recv`) |
 | Ordering | Series ascending by time; event lists descending by `started_at_ms` |
 | Limits | Every array is bounded (P-10 for points, `limit` for events). No endpoint can return unbounded data |
 | Auth | None (localhost, single user). Documented limitation, not an oversight |
 | CORS | Not enabled: the dashboard is same-origin. A cross-origin client is not supported in v1 |
-| Compression | Uvicorn's gzip middleware may compress responses > 500 B; clients must not assume it |
+| Compression | Starlette's `GZipMiddleware` (not Uvicorn itself, which has none) may compress responses > 500 B; clients must not assume it |
 | Rate limiting | None; the expected load is one or two local tabs polling at ≤ 1 Hz |
-| Interactive docs | `/docs` (Swagger UI) and `/openapi.json`, enabled by default, disable with `api.docs_enabled = false` |
+| Interactive docs | `/openapi.json` is generated locally; `/docs` renders Swagger UI, whose JS/CSS assets are fetched **from a CDN by FastAPI's default template**. `/docs` is therefore a development aid, never part of the dashboard: the dashboard does not link to it, and NFR-10's offline claim applies to the dashboard (T-E2E-01). For a strictly offline session use `/openapi.json` or set `api.docs_enabled = false` |
 
 **Contract enforcement.** The Pydantic models in `resmon/api/schemas.py` are the machine-readable twin of this
 document. `GET /openapi.json` must describe every endpoint below; a mismatch is a documentation defect found
@@ -240,8 +240,10 @@ which is the opposite of what a monitoring UI needs.)
 
 | Field | Values | Rule |
 |---|---|---|
-| `status` | `ok` \| `degraded` \| `stalled` | `stalled` if `last_sample_age_ms > max(3 × interval_ms, 5000)`; `degraded` if `write_errors > 0`, `storage.writable` is false, or any group is `error`; otherwise `ok` |
-| `collector.state` | `running` \| `stopped` \| `stalled` | `stopped` when the process runs in `serve`-only mode |
+| `status` | `ok` \| `degraded` \| `stalled` | Precedence, evaluated in order: (1) **`degraded`** if `storage.writable` is false, `write_errors > 0`, or any group is `error`; (2) **`stalled`** if a collector is expected in this process **and** `last_sample_age_ms > max(3 × interval_ms, 5000)`; (3) otherwise **`ok`**. `degraded` outranks `stalled` because a storage failure is what *causes* the staleness (E-06) and the red banner keys on it; the age remains visible in `last_sample_age_ms` |
+| `collector.state` | `running` \| `stopped` \| `stalled` | `stopped` when the process runs in `serve`-only mode (no collector was started — expected, not a fault); `stalled` when a collector *is* expected but has not written within the stall threshold; `running` otherwise. In `serve` mode the age check in `status` is skipped, so a stopped collector reports `ok` rather than an alarm |
+| `collector.run_id` | integer \| null | The `collector_runs` row being written; `null` in `serve` mode, where this process owns no run |
+| `collector.samples_written`, `samples_skipped`, `write_errors`, `metric_errors` | integer | Per-process counters for the current run; all `0` in `serve` mode. They intentionally reset on restart — cumulative history belongs in the database (`collector_runs`), not in a health payload |
 | `last_sample_age_ms` | integer \| null | `null` if there are no samples at all |
 | `metrics_available.*` | `ok` \| `unavailable` \| `unsupported` \| `access_denied` \| `error` | Derived from the latest sample plus the run's platform; `unsupported` (e.g. macOS disk I/O, L-06) is expected and does **not** degrade health |
 | `thresholds` | object | **Read-only** static thresholds in force (P-12…P-17), so the UI can state them without hardcoding. Not writable in v1 |
@@ -261,6 +263,7 @@ collected at startup.
   "python_version": "3.13.5",
   "psutil_version": "7.2.2",
   "boot_time_ms": 1792286413095,
+  "ui_refresh_ms": 1000,
   "cpu": { "logical": 12, "physical": 8 },
   "mem_total_bytes": 17045676032,
   "swap_total_bytes": 4294967296,
@@ -274,6 +277,8 @@ collected at startup.
 
 `interfaces` is informational only; the aggregate network metric covers all of them (L-04). Fields that cannot
 be determined on the platform are `null` (e.g. `cpu.physical` on some systems) — never guessed.
+`ui_refresh_ms` (P-04) seeds the dashboard's refresh selector; it is informational and never affects collection.
+Everything here is captured once at startup, so this endpoint costs no `psutil` calls per request.
 
 ### 4.3 `GET /api/v1/samples/latest`
 
@@ -388,7 +393,7 @@ One episode including `detail` (the JSON from `ANOMALY_DETECTION.md` §8, parsed
   "is_open": true, "end_reason": null,
   "detail": {
     "rule": "zscore", "metric": "net_recv",
-    "params": { "k": 3.0, "window": 300, "min_samples": 60, "min_value_bps": 2097152 },
+    "params": { "k": 3.0, "window": 300, "min_samples": 60, "min_value": 2097152 },
     "trigger": { "value": 4194304.0, "mean": 412876.8, "stddev": 620000.0, "z": 6.1, "samples_in_window": 300 }
   }
 }
@@ -426,7 +431,7 @@ supporting read; NFR-04).
   (`DATABASE_DESIGN.md` §6.4).
 - `samples` is the count of non-`null` values used for that metric; `0` with `null` aggregates when a metric
   was never collected in the window.
-- `Gap_count` counts rows with `is_gap = 1` in the window — evidence for "how much of the window is
+- `gap_count` counts rows with `is_gap = 1` in the window — evidence for "how much of the window is
   trustworthy".
 - `unit` is informational so a client can format without knowing the metric id.
 
@@ -453,7 +458,7 @@ is acceptable for non-API paths.
 | API-03 | `ts_ms` is strictly increasing within a series; the client may binary-search or append |
 | API-04 | A `null` value is never `0`; rendering code must show "unavailable"/a gap |
 | API-05 | No endpoint returns more than `max_points` (1200) series points or 1000 events |
-| API-06 | `bucket_applied_ms >= interval_ms` of the sampled rows, so points are never blocks of one and a half samples |
+| API-06 | `bucket_applied_ms >= interval_ms`, so a point is never narrower than the resolution of newly written rows. A bucket may still contain a single coarser row written under an older configuration; it is reported with `sample_count = 1`, never interpolated |
 | API-07 | Errors always use the §3.4 envelope, including framework validation failures |
 | API-08 | Response time for a 1-hour window at 1 Hz is ≤ 150 ms p95 on the reference machine (NFR-04); this is a target verified by T-PERF-02, not a promise for arbitrary machines |
 | API-09 | The live endpoints (`latest`, `open events`, `health`) read committed data only; a sample becomes visible at most one interval + flush delay after measurement (NFR-03) |

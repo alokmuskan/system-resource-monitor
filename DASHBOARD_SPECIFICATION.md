@@ -82,7 +82,7 @@ Every region has an accessible name (`<section aria-labelledby>`), and the chart
 | Title | "System Resource Monitor" | static |
 | Subtitle | `host · N logical CPUs · X GiB RAM` | `/api/v1/system` |
 | Window selector | `5m` `15m` `1h` `6h` `24h` (P-05 default `5m`) | local state (not persisted) |
-| Refresh selector | `1s` `2s` `5s` (default 1 s, P-04) | local state |
+| Refresh selector | `1s` `2s` `5s` (initial value from `/api/v1/system` → `ui_refresh_ms`, P-04) | local state |
 | Live indicator | green dot "live", amber "N s old", red "disconnected" | `/api/v1/health`, latest sample age |
 
 The window selector changes **all four charts and the event list** to a consistent range. It is a segmented
@@ -142,7 +142,7 @@ never recomputed in JS — one formula, one place (API §3.1).
 translucent vertical band (Chart.js plugin, no external annotation plugin) from `started_at_ms` to
 `ended_at_ms` (or to "now" for open episodes), coloured amber (`warning`) or red (`critical`), behind the
 series. Bands are capped at 40 per chart; if more exist, the oldest are dropped and the events list shows the
-true count, so the visual never claims completeness it does not have. The legend caption explains the band
+count the API returned, so the visual never claims completeness it does not have. The legend caption explains the band
 colour once, under the CPU chart.
 
 ### 3.4 Anomaly banner
@@ -261,13 +261,14 @@ The states are visible, never silent: `Collecting` = "collecting…", `Degraded`
 | Normal | health `ok`, data present | §2 layout with live dot |
 | Metric unavailable | `availability.disk_io = unsupported` | That chart shows "disk I/O unavailable on this platform" + reason; other charts unaffected |
 | Metric erroring | `availability.* = error` | Chart shows "temporarily unavailable"; status bar lists the metric; **not** a red full-page error |
-| Stalled collector | health `stalled` | Amber dot + "no sample for N s"; charts keep last data; banner explains |
+| Stalled collector | health `stalled` (a collector is expected but silent) | Amber dot + "no sample for N s"; charts keep last data; banner explains |
+| Collector stopped | health `collector.state = stopped` (a `resmon serve` process) | Grey dot + "collector not running — showing stored history"; no alarm styling and no banner, because a deliberately stopped collector is not a fault; window switching works normally |
 | Degraded storage | health `degraded`, `storage.writable = false` | Red banner "storage unavailable — collection stopped"; history still readable |
 | No data in range | `points: []` | Chart placeholder "no data in this range"; event list "none in this window" |
 | Retention limited | `retention_limited: true` | Small note under the window selector: "history starts <time> (retention: 7 days)" |
 | Disconnected | fetch rejection | Red dot + "disconnected — retrying"; no modal, no cleared charts |
 | Anomaly active | open event present | Amber/red banner + bands + counts |
-| Warming up | health ok but z-score warmup incomplete (see O-03) | Optional; not required for v1 |
+| Warming up | z-score window still filling | **Not rendered in v1** (D-022): the fill level lives in detector memory and the API has no route into it, so the client could only guess. The dashboard shows nothing rather than a fabricated progress bar |
 
 Every state above is a testable rendering condition listed in `TESTING_PLAN.md` T-UI-* cases.
 
@@ -395,12 +396,12 @@ resmon/api/static/
 
 ---
 
-## 11. Open questions affecting the dashboard
+## 11. Resolved and deferred items
 
-| ID | Question | Current proposal |
-|---|---|---|
-| O-03 | Should the UI show z-score warmup progress? | Nice-to-have; a status-bar note "z-score warming up" is enough. Does not block any essential requirement |
+No open question affects an essential requirement (FR-13…FR-16). Items that were open, and their resolutions:
 
-Resolved in this version and recorded in `DECISIONS.md`: threshold visibility (read-only `thresholds` added
-to `/api/v1/health`, D-016) and disk-space amber/red levels (display-only constants, not configurable, not
-anomaly rules, D-017).
+| Item | Resolution |
+|---|---|
+| How the UI learns the active thresholds | D-016 — read-only `thresholds` in `/api/v1/health` |
+| Disk-space amber/red levels | D-017 — display-only constants, not configurable, never anomaly rules |
+| Z-score warmup progress in the UI | D-022 — not shown in v1; the fill level has no API source, and the dashboard must not invent one. `resmon db stats` reports baseline sample counts for calibration |

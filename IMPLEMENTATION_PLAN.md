@@ -122,12 +122,16 @@ observable without any database or web layer.
 **Tasks**
 
 1. Implement `Reading` exactly as `RESOURCE_COLLECTION.md` §4 defines it (field names are contract).
-2. Implement priming (RC-07) and prove it with a test that fails if the priming call is removed.
-3. Implement the five rate guards in the documented order; each guard gets its own test case.
-4. Implement `probe` so a human can eyeball units; compare against Task Manager / `typeperf` (§9 of
+2. Implement priming (RC-07) and prove it with a test that fails if the priming call is removed. The test must
+   also assert that the first tick occurs one interval *after* priming: an immediate read returns a second fake
+   `0.0` (measured), so "prime then read straight away" is not priming.
+3. Define C-01…C-03 as named constants with exactly the values in `PROJECT_SPECIFICATION.md` §6.1. They are
+   deliberately **not** configuration keys; a typo must not be able to reach the arithmetic.
+4. Implement the five rate guards in the documented order; each guard gets its own test case.
+5. Implement `probe` so a human can eyeball units; compare against Task Manager / `typeperf` (§9 of
    `ANOMALY_DETECTION.md` steps 2–6 belong to Phase 3, but a first sanity check happens here).
-5. Measure collection overhead per `RESOURCE_COLLECTION.md` §5; record the number in `TESTING_PLAN.md` results.
-6. Verify on Windows that no elevation is required (NFR-09, T-PERM-01).
+6. Measure collection overhead per `RESOURCE_COLLECTION.md` §5; record the number in `TESTING_PLAN.md` results.
+7. Verify on Windows that no elevation is required (NFR-09, T-PERM-01).
 
 **Completion criteria**
 
@@ -172,7 +176,10 @@ proceeding. Windows timer granularity (L-02) → measure, do not assume.
 1. Implement the exact DDL from `DATABASE_DESIGN.md` §3; `user_version = 1`.
 2. Implement chunked pruning (samples 7 d, events 90 d, runs 90 d), open episodes never pruned.
 3. Wire the runner to write one row per tick, then verify `interval_ms` is the measured value, not the config.
-4. Implement startup repair: close orphan runs and orphan episodes (`shutdown_unknown`).
+4. Implement startup repair: close orphan runs and orphan episodes (`shutdown_unknown`), including an episode
+   whose samples were already pruned, which must not violate the `ended_at_ms >= started_at_ms` CHECK (T-DB-09).
+   In the same startup step, implement second-instance detection (D-023) so a second collector on the same
+   database refuses to start instead of double-sampling (E-09, T-ROB-04).
 5. Measure database growth over a 10-minute run and extrapolate; compare with the 12 MB/day estimate.
 6. Run the hard-kill test (`taskkill /F`) mid-write and reopen (NFR-08).
 7. Add `EXPLAIN QUERY PLAN` assertions for the range query and the events query.
@@ -186,6 +193,8 @@ proceeding. Windows timer granularity (L-02) → measure, do not assume.
 - [ ] `taskkill /F` during a run leaves a database that opens cleanly with no failed `quick_check` (T-DB-03, AC-06).
 - [ ] Pruning deletes old samples and old **closed** events while keeping open ones (T-DB-05, AC-09).
 - [ ] Stop for ≥ 5 s and restart → gap rows with `is_gap = 1`, `null` rates, and a repaired run record (T-COL-03).
+- [ ] A second `resmon collect` against the same database exits with a clear message instead of sampling
+      alongside the first (T-ROB-04, E-09).
 - [ ] Repository query tests pass, including bucketed averages respecting `null` (T-REPO-01…03).
 - [ ] The collector thread stops within one interval on `Ctrl-C`, flushing the last sample and closing the run.
 

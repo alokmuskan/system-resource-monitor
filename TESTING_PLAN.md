@@ -30,7 +30,7 @@ Non-negotiable test properties:
    injected (RC-13, NFR-13). A test that sleeps is a design defect.
 2. **No test depends on the developer's DB.** Every DB test uses `tmp_path` with its own schema.
 3. **`null` is asserted explicitly.** Tests check `is None`, not falsiness: a `0.0` regression must fail.
-4. **Every acceptance criterion (AC-01…AC-12) maps to at least one case** (§8).
+4. **Every acceptance criterion (AC-01…AC-12) maps to at least one case** (§7).
 5. **Failures are recorded, not deleted.** A flaky or failing case is reported with its output.
 
 ### 1.1 Commands
@@ -104,6 +104,7 @@ Task Manager and psutil sample on different cadences, so a small difference is e
 | T-COL-05 | Overhead accounting | Logged rolling overhead appears every 60 samples; value is plausible (0–50 ms) |
 | T-COL-06 | Graceful stop | Thread stops within one interval; buffer flushed; run row closed; no exception traceback |
 | T-COL-07 | Database write raises `OperationalError` | Sample skipped, `write_errors` incremented, loop continues (E-07) |
+| T-COL-08 | Wall clock regresses 5 s between two ticks | Stored `ts_ms` is clamped to `last_ts_ms + 1` and stays monotonically increasing (AC-01); `clock_regression` logged with the step; rates computed from monotonic time are unaffected (E-19, D-024) |
 
 ### 2.4 Database and repository — `T-DB`, `T-REPO`
 
@@ -116,7 +117,8 @@ Task Manager and psutil sample on different cadences, so a small difference is e
 | T-DB-05 | Prune with samples/events/runs older than retention | Old samples and **closed** events deleted; open events and recent rows survive (AC-09) |
 | T-DB-06 | Duplicate open episode insert (same rule+metric) | `IntegrityError` from `uq_events_open`; detector logs and re-syncs; only one open row remains (FR-11) |
 | T-DB-07 | Startup repair | Orphan run closed with `shutdown_unknown` and `ended_at_ms = MAX(samples.ts_ms)`; orphan episodes closed (FR-21) |
-| T-DB-08 | Read-only connection | A write through the read-only URI fails; reads succeed |
+| T-DB-08 | Read-only connection | A write through the read-only URI fails; reads succeed (the connection must be opened with `uri=True`, otherwise the mode is ignored) |
+| T-DB-09 | Orphan episode whose samples were already pruned | Startup repair closes it at `started_at_ms` with `shutdown_unknown`, the `CHECK (ended_at_ms >= started_at_ms)` is not violated, and startup completes (FR-21) |
 | T-REPO-01 | Bucketed series: 300 rows, bucket 5000 ms | 3 points; each is the exact mean of its rows; `sample_count` sums to 300; timestamps are bucket starts |
 | T-REPO-02 | Bucket containing only `null` disk values | Point's disk field is `None`, not `0` |
 | T-REPO-03 | `MAX(is_gap)` propagation | A bucket with one gap row reports `any_gap: true` |
@@ -155,6 +157,7 @@ Task Manager and psutil sample on different cadences, so a small difference is e
 | T-API-10 | Bounds | `limit=5000` clamps to 1000; unknown query parameter is ignored (not an error); `to` in the future is clamped |
 | T-API-11 | Static assets | `/` serves HTML; `/static/app.js` and vendor Chart.js return 200; `index.html` has no `http://`/`https://` asset references |
 | T-API-12 | Empty range | `200` with `points: []`, `point_count: 0`; `retention_limited` true only when `from` predates the cutoff |
+| T-API-13 | `serve`-mode health | `collector.state: stopped`, `run_id: null`, all counters `0`, and `status` is `ok`/`degraded` but **never** `stalled` — an expected stop must not be reported as an alarm (API §4.1) |
 
 ### 2.7 Dashboard / UI — `T-UI`, `T-E2E`
 
@@ -172,6 +175,7 @@ Task Manager and psutil sample on different cadences, so a small difference is e
 | T-UI-10 | Window + refresh controls | Selecting 1 h reloads all charts and the list; refresh selector changes cadence; 24 h enforces its 5 s floor |
 | T-UI-11 | Units | Tiles show GiB/percent/MiB/s while the API returns bytes/percent/bytes-per-second |
 | T-UI-12 | Accessibility basics | Tab reaches all controls; each canvas has an `aria-label` and a text summary element |
+| T-UI-13 | Collector stopped (`resmon serve`) | Grey status dot and "collector not running — showing stored history"; no amber/red alarm styling and no banner; window switching still loads history |
 | T-E2E-01 | Offline operation | With networking disabled (adapter off), the dashboard still loads and updates from localhost; no external requests (NFR-10) |
 | T-E2E-02 | Freshness | With 1 s refresh, the newest displayed point is ≤ 1.5 s old at p95 over 60 s (NFR-03, AC-03) |
 | T-E2E-03 | History survives restart | Stop app, restart, select 1 h → rows written before the restart are displayed (AC-04) |
@@ -309,14 +313,14 @@ Filled in during Phases 1–7. Format: one row per case, with the evidence locat
 |---|---|---|---|---|
 | T-MET-01…05 | 1 | — | | |
 | T-RATE-01…08 | 1 | — | | |
-| T-COL-01…07 | 1–2 | — | | |
+| T-COL-01…08 | 1–2 | — | | |
 | T-PERM-01 | 1 | — | | |
 | T-ACC-01…03 | 1–3 | — | | |
-| T-DB-01…08 | 2 | — | | |
+| T-DB-01…09 | 2 | — | | |
 | T-REPO-01…06 | 2 | — | | |
 | T-ANOM-01…10 | 3 | — | | |
-| T-API-01…12 | 4 | — | | |
-| T-UI-01…12 | 5 | — | | |
+| T-API-01…13 | 4 | — | | |
+| T-UI-01…13 | 5 | — | | |
 | T-E2E-01…05 | 5–7 | — | | |
 | T-PERF-01…03 | 2/4/5 | — | | |
 | T-START-01 | 4 | — | | |
@@ -341,7 +345,7 @@ Filled in during Phases 1–7. Format: one row per case, with the evidence locat
 
 | AC (specification §8) | Cases |
 |---|---|
-| AC-01 rows at ~1 Hz | T-COL-01, T-REPO-01 |
+| AC-01 rows at ~1 Hz, monotonic `ts_ms` | T-COL-01, T-COL-08, T-REPO-01 |
 | AC-02 plausible/accurate values | T-ACC-01, T-ACC-02, T-ACC-03, T-MET-01…03 |
 | AC-03 live charts update, freshness | T-E2E-02, T-UI-01 |
 | AC-04 history survives restart | T-E2E-03, T-UI-10 |

@@ -4,7 +4,7 @@
 |---|---|
 | Document status | Draft for review |
 | Version | 0.1.0 |
-| Depends on | `PROJECT_SPECIFICATION.md` (scope, requirements, parameters P-01…P-30) |
+| Depends on | `PROJECT_SPECIFICATION.md` (scope, requirements, parameters P-01…P-32, guard constants C-01…C-03) |
 | Last updated | 2026-10-25 |
 
 This document records **what** the project is built with and **why**, including the alternatives that were
@@ -32,7 +32,7 @@ Selection criteria, applied to every candidate:
 | Metrics source | **psutil** | `>=7.0,<8.0` (verified 7.2.2) | Hand-written platform code, `/proc` parsing only, `wmi`, `pywin32`, `nvidia-smi`-style shells |
 | Storage | **SQLite** (stdlib `sqlite3`) | bundled with Python | PostgreSQL, InfluxDB/TimescaleDB, CSV/JSON files, Parquet, Redis |
 | Data access | **Hand-written SQL** with a thin repository module | — | SQLAlchemy / ORM, Alembic, pandas |
-| HTTP API | **FastAPI** + **Uvicorn** | `fastapi>=0.115`, `uvicorn>=0.30` (verified 0.128.0) | Flask, Django, stdlib `http.server`, gRPC |
+| HTTP API | **FastAPI** + **Uvicorn** | `fastapi>=0.115`, `uvicorn>=0.30` (verified locally: fastapi 0.128.0, uvicorn 0.40.0, pydantic 2.12.5) | Flask, Django, stdlib `http.server`, gRPC |
 | Frontend | **Vanilla ES2020 + HTML/CSS, no build step**, **Chart.js v4** vendored locally | `chart.js` 4.x pinned file | React/Vue/Svelte + bundler, Streamlit, Grafana, Plotly Dash |
 | Charts transport | **HTTP polling** every P-04 ms | — | WebSocket, Server-Sent Events |
 | Config | **TOML** via stdlib `tomllib` (3.11+) | — | YAML (needs PyYAML), JSON (no comments), `.env` only, `argparse`-only |

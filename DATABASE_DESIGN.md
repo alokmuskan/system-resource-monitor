@@ -138,7 +138,7 @@ CREATE TABLE IF NOT EXISTS collector_runs (
     psutil_version     TEXT    NOT NULL,
     app_version        TEXT    NOT NULL,
     sample_interval_ms INTEGER NOT NULL,
-    exit_reason        TEXT,                     -- 'signal' | 'killed' | 'error' | 'shutdown_unknown'
+    exit_reason        TEXT,                     -- 'signal' | 'error' | 'shutdown_unknown' (see §5.4)
     CHECK (ended_at_ms IS NULL OR ended_at_ms >= started_at_ms)
 );
 
@@ -191,7 +191,9 @@ PRAGMA temp_store = MEMORY;      -- small sorts in GROUP BY stay in RAM
 - Python's `sqlite3` forbids using a connection across threads by default; the split above means no
   `check_same_thread=False` is ever needed.
 - Read-only URI mode means an API bug cannot corrupt or prune data, and a missing DB file raises a clear
-  error instead of silently creating an empty one.
+  error instead of silently creating an empty one. Python's `sqlite3` only honours the `file:…?mode=ro` form
+  when the connection is opened with `uri=True` (`sqlite3.connect(uri, uri=True)`); without that flag the
+  string is treated as a literal filename and the mode is silently ignored.
 - WAL creates `-wal` and `-shm` files next to the database; both are git-ignored and are part of the DB's
   state for backup purposes (see §9).
 - `wal_autocheckpoint` stays at the SQLite default (1000 pages ≈ 4 MB). The collector does not force
@@ -258,7 +260,26 @@ UPDATE collector_runs
 ```
 
 Closing orphans to `MAX(ts_ms)` (the last sample that run could have written) is more accurate than
-"now", which would claim the collector was running during the downtime.
+"now", which would claim the collector was running during the downtime. `exit_reason` is written by the
+application as `signal` on an ordered shutdown and `error` on a fatal fault; `killed` is deliberately **not**
+a value, because a killed process cannot write its own row — the next start repairs it to `shutdown_unknown`.
+
+Orphaned **episodes** are repaired in the same startup step (FR-21). They need the same "last known sample"
+treatment, plus a guard: an open episode whose samples were already pruned must not be closed *before* it
+started, which would violate the `ended_at_ms >= started_at_ms` CHECK and abort startup.
+
+```sql
+-- startup repair of episodes left open by a crash/kill (FR-21, E-10)
+UPDATE anomaly_events
+   SET ended_at_ms = MAX(started_at_ms,
+                         COALESCE((SELECT MAX(ts_ms) FROM samples), started_at_ms)),
+       end_reason  = 'shutdown_unknown'
+ WHERE ended_at_ms IS NULL;
+```
+
+`MAX(a, b)` here is SQLite's two-argument scalar function, so the result is never earlier than
+`started_at_ms`. The repaired row keeps its original `detail` (the trigger statistics that justified opening
+it); `end_reason` carries the provenance of the close.
 
 ---
 
@@ -313,13 +334,18 @@ SELECT (ts_ms / :bucket_ms) * :bucket_ms                       AS bucket_start_m
 - `MAX(is_gap)` marks a bucket that contained a gap; the chart renders a break there rather than a smoothed
   line across missing time.
 - `mem_percent` is computed in Python from the **averaged** bytes, so percent and bytes in the same bucket
-  always agree.
+  always agree. Percent values (`cpu_percent`, `mem_percent`) are rounded to one decimal by the API layer
+  (`API_SPECIFICATION.md` §1); rates are passed through unrounded because a 1-decimal rate would quantise a
+  4 KiB/s trickle to `0.0`.
+- Rows written under an earlier configuration may be coarser than the current interval. The bucket is never
+  finer than the current configured interval, so such a bucket legitimately contains a single older row:
+  the API reports it with `sample_count = 1` instead of interpolating a value that was never measured.
 
 **Bucket selection (normative, P-10):**
 
 ```
 range_ms      = to_ms - from_ms
-min_bucket_ms = interval_ms_default            (never finer than the stored resolution)
+min_bucket_ms = the configured interval          (never finer than the resolution of newly written rows)
 bucket_ms     = max(min_bucket_ms, ceil(range_ms / max_points))
 if the caller supplies bucket_ms:  bucket_ms = max(bucket_ms, ceil(range_ms / max_points))
 ```
@@ -402,7 +428,7 @@ DELETE FROM collector_runs
 
 | Component | Estimate | Basis |
 |---|---|---|
-| `samples` row payload | ≈ 110 B | 8 B `ts_ms` + 2 B interval + 8 B cpu + 6 × 8 B integers/floats (4 bytes each stored as REAL=8, INTEGER variable) → measured in Phase 2 |
+| `samples` row payload | ≈ 110 B | 8 B `ts_ms` + 2 B `interval_ms` + 8 B `cpu_percent` + 32 B for the four REAL rate columns + ≈ 30 B for six INTEGER byte counters (SQLite stores an integer in 1–8 B by magnitude, not 8 B fixed) + 1 B `is_gap` + ≈ 15 B record header ≈ 96 B, rounded up to 110 B for varint/alignment overhead. Measured in Phase 2 |
 | Page/index overhead | ≈ +30 % | B-tree fill factor, WAL frames |
 | **Per day at 1 Hz** | **≈ 12 MB** | 86 400 rows × ≈ 140 B |
 | 7 days (P-06) | **≈ 85 MB** | Under NFR-06's 150 MB bound |

@@ -190,7 +190,7 @@ on each sample with value x (non-NULL):
 
     mean = fmean(window)                          # window EXCLUDES x
     sd   = pstdev(window)
-    sd_floor = max(ABS_FLOOR[metric], 0.01 * abs(mean))
+    sd_floor = max(SIGMA_FLOOR[metric], 0.01 * abs(mean))   # C-02
 
     if sd < sd_floor:                             # a flat series has no statistical outlier
         window.append(x); return "not_evaluable"
@@ -212,14 +212,18 @@ Design decisions embedded here, each of which matters:
 3. **Population σ (`pstdev`), not sample σ.** The window is the whole recent population of observations, not
    a sample drawn from a larger one; and with W = 300 the difference is negligible numerically.
 4. **`sd_floor` prevents division by ~0.** A perfectly stable series (e.g. an idle disk at 4 KiB/s ± 0) would
-   otherwise produce `z = inf` for a 20 KiB/s blip. `ABS_FLOOR` is 0.5 for percent metrics and 4096 bytes/s
-   for rate metrics; plus 1 % of the mean for wide-ranged series.
+   otherwise produce `z = inf` for a 20 KiB/s blip. The floor is C-02 (0.5 percentage points for percent
+   metrics, 4096 bytes/s for rate metrics), raised to 1 % of the window mean for wide-ranged series. C-02 is a
+   fixed guard constant, not a tuning parameter, because choosing it badly fabricates anomalies rather than
+   merely shifting sensitivity.
 5. **`x >= floor` (P-32) prevents meaningless alerts.** On a laptop idling at 3 % CPU ± 0.4, a jump to 25 %
    has z ≈ 55 but is not an incident. With the floor at 25 % it is also not reported. This single guard does
    more for usability than any tuning of `k`.
 6. **Warmup is real.** No z-score episode can fire until 60 evaluated samples exist (≈ 1 min at 1 Hz);
-   `threshold_value` statistics stabilize only after the full 300 (≈ 5 min, P-25). The UI shows
-   "warming up (n/300)" so a quiet first minute is not mistaken for "nothing ever happens".
+   `threshold_value` statistics stabilize only after the full 300 (≈ 5 min, P-25). Warmup is **not shown in the
+   dashboard in v1** (D-022): the fill level lives in the detector, and the API deliberately has no route into
+   collector memory, so a `serve`-only process could not report it honestly. `resmon db stats` reports the
+   sample count available for each metric, which is what calibration actually needs.
 7. **`W` counts samples, not seconds.** At P-01 = 1 s the window is 5 minutes; at 5 s intervals it is
    25 minutes. This is a documented consequence of keeping the implementation independent of clock drift and
    gaps. If a different interval is used, `W` should be scaled (`W = 300 × 1000 / interval_ms`) — documented
@@ -273,7 +277,7 @@ first peak row, so the 1 Hz path stays predictable.
   "metric": "net_recv",
   "params": {
     "k": 3.0, "window": 300, "min_samples": 60,
-    "min_value_bps": 2097152, "trigger_samples": 3, "clear_samples": 5
+    "min_value": 2097152, "trigger_samples": 3, "clear_samples": 5
   },
   "trigger": {
     "value": 4194304.0,
@@ -292,7 +296,9 @@ first peak row, so the 1 Hz path stays predictable.
 }
 ```
 
-Rules: numbers in the metric's unit; `params` is a snapshot (post-mortem analysis must not need
+Rules: **every number is in the metric's own unit**, including `params.min_value` (percent for `cpu` and
+`memory`, bytes/s for the four rate metrics) — the same rule as `peak_value` and `threshold_value`, so a
+consumer never has to guess a unit from a suffix. `params` is a snapshot (post-mortem analysis must not need
 `config.toml` from the past); no user identity, no file paths beyond the platform string. The object is
 serialized with `json.dumps(..., separators=(",", ":"))` and truncated to 4 KB with `detail.truncated = true`
 if exceeded — it is diagnostic metadata, not a log sink.

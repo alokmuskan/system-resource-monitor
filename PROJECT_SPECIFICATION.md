@@ -81,7 +81,7 @@ adjustments, and sleep/hibernate create gaps that a naive implementation reports
 - Historical storage with configurable retention; query-time downsampling for charts.
 - Rule-based anomaly detection producing persisted episodes.
 - A local browser dashboard served by the same application process.
-- Documentation set (this document plus the twelve companion documents).
+- Documentation set (this document plus the thirteen companion documents).
 
 ### 3.2 Out of scope (explicit non-goals)
 
@@ -259,6 +259,18 @@ configurable; the configuration key is given so `TECH_STACK.md`, `DATABASE_DESIG
 | P-31 | Disk-space path monitored | volume containing the database file (e.g. `D:\` when the DB is on `D:`) | `collector.disk_space_path` | One path; full disk-space table is out of scope |
 | P-32 | Z-score meaningful-value floor (per metric) | CPU 25 %, RAM 70 %, disk read/write 5 MiB/s, net sent/recv 2 MiB/s | `anomaly.zscore.min_value.<metric>` | Prevents z-score alerts on trivially small values in very stable series |
 
+### 6.1 Fixed guard constants (not configurable in v1)
+
+These are correctness guards, not tuning knobs: a wrong value produces nonsense numbers rather than different
+behaviour. They are named constants in code, deliberately absent from `config.toml` so that a typo cannot
+silently corrupt the arithmetic. Changing one requires a decision record (D-020).
+
+| ID | Constant | Value | Lives in | Why fixed at this value |
+|---|---|---|---|---|
+| C-01 | Rate ceiling | 10 GiB/s (`10 × 1024³` bytes/s) | `collector/rates.py` (`RATE_CEILING_BPS`) | Above any real single-machine device. A computed rate beyond it means a broken counter, not a burst, so it is clipped and logged (RC-06, E-12) |
+| C-02 | Z-score σ floor | 0.5 percentage points (percent metrics), 4096 bytes/s (rate metrics), and never below 1 % of the window mean | `anomaly/rules.py` (`SIGMA_FLOOR`) | A near-constant series has σ ≈ 0, which would turn a trivial blip into `z = inf`. The additional 1 %-of-mean term stops the guard from hiding genuine variance on wide-range metrics (§6.1 of `ANOMALY_DETECTION.md`) |
+| C-03 | Disk-space sampling stride | every 30th tick | `collector/runner.py` (`DISK_SPACE_EVERY_N_TICKS`) | `disk_usage` stats the filesystem, and occupancy moves on human timescales. Intervening rows repeat the last known value so every row stays self-describing (`RESOURCE_COLLECTION.md` §3) |
+
 ## 7. Units, timestamps, and data conventions
 
 These conventions are mandatory in the database, the API, and the UI. Mismatches between them are a
@@ -293,8 +305,17 @@ Conventions:
   NTP steps (L-10) while keeping the stored timeline human-readable.
 - A run whose samples are separated by more than P-11 is treated as gapped: the row is stored with
   `is_gap = 1` and `NULL` rates rather than a fabricated spike.
-- Duplicate `ts_ms` (possible if the clock steps backwards) is resolved by keeping the first row and
-  logging a `duplicate_timestamp` warning; the second sample is counted as `sample_skipped`.
+- **Clock regression** — the wall clock moves backwards by more than one millisecond (manual change, VM
+  resume, an NTP step). The sample is stored with `ts_ms = last_stored_ts_ms + 1` and a `clock_regression`
+  warning records the size of the step. `ts_ms` is the primary key and the live query is
+  `ORDER BY ts_ms DESC LIMIT 1`, so a regressed timestamp would both collide with an existing row and freeze
+  the dashboard on an older sample. The clamp keeps the timeline monotonic (AC-01) at the cost of a bounded,
+  logged distortion of at most the step size (E-19). Rates are unaffected because they use the monotonic
+  clock (RC-05).
+- Duplicate `ts_ms` is resolved by keeping the first row and logging a `duplicate_timestamp` warning; the
+  second sample is counted as `sample_skipped`. After the regression clamp above, a duplicate can only arise
+  from two samples completing inside the same millisecond, which the 500 ms interval floor makes impossible
+  — the guard is retained as defence in depth for imported or hand-edited data.
 
 ### 7.2 Data retention rules
 
@@ -351,6 +372,7 @@ Each case has a defined behavior. Behavior not listed here must be decided and a
 | E-16 | Browser tab hidden / laptop asleep (client side) | Charts resume on visibility; no unbounded request backlog |
 | E-17 | Multiple browser tabs open | Each polls independently; server is read-only for these endpoints; no extra collector work |
 | E-18 | Permissions denied for optional process info | Skip that process; never fail the sample (L-08) |
+| E-19 | Wall clock steps backwards (manual change, VM resume, NTP step) | `ts_ms` clamped to `last_stored_ts_ms + 1`; `clock_regression` logged with the step size; rates still computed from monotonic time (§7.1, D-024) |
 
 ## 10. Risks
 
@@ -399,7 +421,7 @@ recorded in `DECISIONS.md`) or explicitly deferred before the phase that needs i
 | O-02 | Are 7-day sample retention and 1 Hz sampling acceptable, or does the report require multi-week history? | 7 days at 1 Hz | Storage estimate, prune defaults | Phase 2 |
 | O-03 | What counts as "abnormal" for grading — must every rule family (threshold and z-score) fire in the demo? | Demonstrate threshold rules for all four metrics; z-score demonstrated on CPU | Demo script, calibration | Phase 3 |
 | O-04 | Should the deliverable include CSV export for the report (OE-02)? | Yes if time allows | Phase 6 scope | Phase 6 |
-| O-05 | Is macOS support actually needed for the demo, or is Windows-only acceptable? | Windows acceptance, macOS degradation documented | Phase 5 degraded-state work | Phase 1 |
+| O-05 | Is macOS support actually needed for the demo, or is Windows-only acceptable? | **Closed (D-025):** Windows is the acceptance platform; macOS remains best-effort with the documented degraded disk path. No additional macOS work is scheduled | — | — |
 | O-06 | Which license applies to the repository? | Not chosen; course submission only | Repository metadata | Phase 0 |
 
 ## 14. Definition of done (project level)
