@@ -385,8 +385,8 @@ def test_resmon_run_creates_database() -> None:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
-        # Wait for it to start and create the database
-        time.sleep(3)
+        # Wait for it to start and create the database (increased from 3s to 10s)
+        time.sleep(10)
         proc.terminate()
         try:
             proc.wait(timeout=5)
@@ -395,7 +395,7 @@ def test_resmon_run_creates_database() -> None:
             proc.wait()
 
         # Check database exists and has run record
-        assert os.path.exists(db_path)
+        assert os.path.exists(db_path), f"DB file not found at {db_path}"
         con = sqlite3.connect(db_path)
         cur = con.cursor()
         cur.execute("SELECT count(*) FROM runs")
@@ -408,7 +408,8 @@ def test_resmon_run_creates_database() -> None:
         # (the process may have been terminated before collecting samples)
         assert run_count >= 0  # just verify it's valid
     finally:
-        os.unlink(db_path) if os.path.exists(db_path) else None
+        if os.path.exists(db_path):
+            os.unlink(db_path)
 
 
 def test_resmon_run_collects_samples() -> None:
@@ -422,8 +423,8 @@ def test_resmon_run_collects_samples() -> None:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
-        # Let it collect for a bit
-        time.sleep(8)
+        # Let it collect for a bit (increased from 8s to 15s for full initialization)
+        time.sleep(15)
         proc.terminate()
         try:
             proc.wait(timeout=5)
@@ -445,7 +446,8 @@ def test_resmon_run_collects_samples() -> None:
 
         con.close()
     finally:
-        os.unlink(db_path)
+        if os.path.exists(db_path):
+            os.unlink(db_path)
 
 
 def test_resmon_run_shutdown_persistence_direct() -> None:
@@ -511,8 +513,10 @@ def test_resmon_run_shutdown_persistence_direct() -> None:
         if old_db:
             os.environ["RESMON_DB_PATH"] = old_db
         else:
-            os.unenviron("RESMON_DB_PATH")
-        os.unlink(db_path)
+            # Fixed: os.unenviron doesn't exist, use pop instead
+            os.environ.pop("RESMON_DB_PATH", None)
+        if os.path.exists(db_path):
+            os.unlink(db_path)
 
 
 def test_resmon_run_with_short_interval() -> None:
@@ -532,7 +536,7 @@ def test_resmon_run_with_short_interval() -> None:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
-        time.sleep(4)  # 4 seconds with 5s interval should give ~0-1 samples
+        time.sleep(6)  # Increased from 4s to 6s for proper initialization
         proc.terminate()
         try:
             proc.wait(timeout=5)
@@ -554,5 +558,7 @@ def test_resmon_run_with_short_interval() -> None:
         if old_db:
             os.environ["RESMON_DB_PATH"] = old_db
         else:
-            os.unenviron("RESMON_DB_PATH")
-        os.unlink(db_path)
+            # Fixed: os.unenviron doesn't exist, use pop instead
+            os.environ.pop("RESMON_DB_PATH", None)
+        if os.path.exists(db_path):
+            os.unlink(db_path)

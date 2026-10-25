@@ -1,16 +1,18 @@
-"""Database storage module for resmon.
-
-Provides SQLite-based storage for system resource monitoring data:
-samples, collector runs, and anomaly episodes.
-"""
 from __future__ import annotations
 
 import sqlite3
 import time as _time
 
 
-def init_schema(con):
-    """Create the initial schema if it does not exist."""
+def connect(db_path: str) -> sqlite3.Connection:
+    con = sqlite3.connect(db_path)
+    con.execute("PRAGMA journal_mode=WAL")
+    con.execute("PRAGMA user_version = 1")
+    init_schema(con)
+    return con
+
+
+def init_schema(con: sqlite3.Connection) -> None:
     cur = con.cursor()
     cur.execute(
         "CREATE TABLE IF NOT EXISTS runs ("
@@ -66,8 +68,7 @@ def init_schema(con):
     con.commit()
 
 
-def open_run(con, host, platform, python_version, interval_ms):
-    """Open a new collector run, returning the run_id."""
+def open_run(con: sqlite3.Connection, host: str, platform: str, python_version: str, interval_ms: int) -> int:
     cur = con.cursor()
     cur.execute(
         "INSERT INTO runs "
@@ -87,8 +88,7 @@ def open_run(con, host, platform, python_version, interval_ms):
     return cur.lastrowid
 
 
-def close_run(con, run_id):
-    """Close a collector run, setting ended_at_ms and exit_reason."""
+def close_run(con: sqlite3.Connection, run_id: int) -> None:
     con.execute(
         "UPDATE runs "
         "SET ended_at_ms = (SELECT COALESCE(MAX(ts_ms), started_at_ms) FROM samples), "
@@ -99,8 +99,7 @@ def close_run(con, run_id):
     con.commit()
 
 
-def quick_check(con):
-    """Check the database for issues and return a list of (tag, description) tuples."""
+def quick_check(con: sqlite3.Connection):
     issues = []
     cur = con.cursor()
     cur.execute("PRAGMA journal_mode")
@@ -118,8 +117,7 @@ def quick_check(con):
     return issues
 
 
-def series(con, start_ts_ms=None, end_ts_ms=None):
-    """Query samples within an optional time range."""
+def series(con: sqlite3.Connection, start_ts_ms: int | None = None, end_ts_ms: int | None = None) -> list[dict]:
     cur = con.cursor()
     if start_ts_ms is not None and end_ts_ms is not None:
         cur.execute(
@@ -145,8 +143,7 @@ def series(con, start_ts_ms=None, end_ts_ms=None):
     return [dict(zip(columns, row)) for row in cur.fetchall()]
 
 
-def insert_sample(con, reading, availability):
-    """Insert a sample into the database."""
+def insert_sample(con: sqlite3.Connection, reading, availability: dict) -> None:
     cur = con.cursor()
     cur.execute(
         "INSERT INTO samples "
@@ -174,8 +171,7 @@ def insert_sample(con, reading, availability):
     )
 
 
-def prune(con, retention_days=None):
-    """Prune old data from the database based on retention rules."""
+def prune(con: sqlite3.Connection, retention_days: dict | None = None) -> dict:
     if retention_days is None:
         retention_days = {"samples": 7, "events": 90, "runs": 90}
     now_ms = int(_time.time() * 1000)
