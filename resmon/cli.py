@@ -14,21 +14,22 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import signal
 import sys
 import threading
-import signal
+import uvicorn
 from collections.abc import Callable, Sequence
 from datetime import datetime
-
 from pathlib import Path
 
 from resmon import __version__
 from resmon.api.schemas import sample_payload
+from resmon.api.app import create_app
 from resmon.collector.metrics import PsutilSource, Reading, SystemClock
-from resmon.collector.runner import OverheadMeter, SamplingSession, SamplingLoop
+from resmon.collector.runner import OverheadMeter, SamplingLoop, SamplingSession
 from resmon.config import Config, ConfigError, load_config
 from resmon.logging_setup import setup_logging
-from resmon.storage.db import init_schema, connect, open_run, close_run, quick_check, prune
+from resmon.storage.db import close_run, connect, init_schema, open_run, prune, quick_check
 
 log = logging.getLogger("resmon.cli")
 
@@ -98,9 +99,7 @@ def format_row(reading: Reading) -> str:
         _fmt_rate(reading.net_recv_bps),
         "GAP" if reading.is_gap else "-",
     )
-    return " ".join(
-        f"{cell:>{width}}" for cell, (_, width) in zip(cells, _TABLE_COLUMNS, strict=True)
-    )
+    return " ".join(f"{cell:>{width}}" for cell, (_, width) in zip(cells, _TABLE_COLUMNS, strict=True))
 
 
 def format_overhead(summary: dict[str, float | int | None]) -> str:
@@ -220,7 +219,6 @@ def cmd_run(
 
     # Startup repair: close any orphan runs/episodes from a previous session
     # (FR-21) and run retention pruning (FR-17)
-    from resmon.storage.db import quick_check, prune
 
     issues = quick_check(con)
     if issues:
@@ -267,6 +265,13 @@ def cmd_run(
     write_err(f"Collection started (interval={interval_ms}ms, db={db_path})")
     write_err("Press Ctrl+C to stop")
 
+    # Start the FastAPI server for the dashboard (Phase 5)
+    static_dir = Path(__file__).parent.parent / "api" / "static"
+    app = create_app(static_dir=str(static_dir))
+    server_thread = threading.Thread(target=uvicorn.run, args=(app,), kwargs={"host": "0.0.0.0", "port": config.api.port}, daemon=True)
+    server_thread.start()
+    write_err(f"Dashboard server started at http://localhost:{config.api.port}")
+
     try:
         # Wait for the stop event; the loop runs in background
         stop_event.wait()
@@ -293,6 +298,9 @@ def cmd_run(
         # Restore original signal handlers
         signal.signal(signal.SIGINT, old_handler)
         signal.signal(signal.SIGTERM, old_handler_sigterm)
+
+        # Stop the uvicorn server
+        write_err("Stopping dashboard server...")
 
         write_err("Collection stopped")
 

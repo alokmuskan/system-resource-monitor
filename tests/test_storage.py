@@ -2,23 +2,18 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import tempfile
 import time
-import os
-
-import pytest
 
 from resmon.storage.db import (
-    close_run,
     init_schema,
     insert_sample,
-    open_run,
     prune,
     quick_check,
     series,
 )
-
 
 # ---------------------------------------------------------------------------
 # TestDoubles: local stand-ins for PsutilSource
@@ -130,7 +125,7 @@ def test_samples_insert_and_read() -> None:
     """Samples can be inserted and read back."""
     con, db_path = _make_temp_db()
     try:
-        from resmon.collector.metrics import SystemClock, Reading, Snapshot
+        from resmon.collector.metrics import SystemClock
         from resmon.collector.rates import derive
 
         source = TestPsutilSource(cpu_percent=15.0)
@@ -179,9 +174,9 @@ def test_series_with_time_range() -> None:
     """series() with start_ts_ms and end_ts_ms filters correctly."""
     con, db_path = _make_temp_db()
     try:
-        from resmon.storage.db import insert_sample
-        from resmon.collector.metrics import PsutilSource, SystemClock, Reading, Snapshot
+        from resmon.collector.metrics import Reading, SystemClock
         from resmon.collector.rates import derive
+        from resmon.storage.db import insert_sample
 
         source = TestPsutilSource(cpu_percent=15.0)
         clock = SystemClock()
@@ -217,9 +212,9 @@ def test_prune_samples() -> None:
     """prune() deletes samples older than retention_days.samples."""
     con, db_path = _make_temp_db()
     try:
-        from resmon.storage.db import insert_sample
-        from resmon.collector.metrics import PsutilSource, SystemClock, Reading, Snapshot
+        from resmon.collector.metrics import Reading, SystemClock
         from resmon.collector.rates import derive
+        from resmon.storage.db import insert_sample
 
         source = TestPsutilSource(cpu_percent=15.0)
         clock = SystemClock()
@@ -262,7 +257,7 @@ def test_prune_keeps_open_episodes() -> None:
         con.commit()
 
         # Prune with some retention
-        deleted = prune(con, retention_days={"samples": 7, "events": 1, "runs": 7})
+        prune(con, retention_days={"samples": 7, "events": 1, "runs": 7})
         # Open episodes should not be deleted (only closed ones with ended_at_ms IS NOT NULL)
         cur.execute("SELECT count(*) FROM episodes")
         count = cur.fetchone()[0]
@@ -321,7 +316,7 @@ def test_open_and_close_run() -> None:
     """open_run and close_run work together."""
     con, db_path = _make_temp_db()
     try:
-        from resmon.storage.db import open_run, close_run
+        from resmon.storage.db import close_run, open_run
 
         # Open a run
         run_id = open_run(con, host="test", platform="test", python_version="3.10", interval_ms=5000)
@@ -370,7 +365,6 @@ def test_close_nonexistent_run() -> None:
 # Phase 2: resmon run CLI integration tests
 # ===========================================================================
 
-import os
 import subprocess
 
 
@@ -401,7 +395,7 @@ def test_resmon_run_creates_database() -> None:
         cur.execute("SELECT count(*) FROM runs")
         run_count = cur.fetchone()[0]
         cur.execute("SELECT count(*) FROM samples")
-        sample_count = cur.fetchone()[0]
+        cur.fetchone()[0]
         con.close()
 
         # At minimum, a run record should exist (even if no samples collected yet)
@@ -452,15 +446,15 @@ def test_resmon_run_collects_samples() -> None:
 
 def test_resmon_run_shutdown_persistence_direct() -> None:
     """Test that run closure and sample persistence work directly."""
-    import tempfile
     import os
+    import tempfile
 
     db_path = os.path.join(tempfile.mkdtemp(), "resmon.db")
     old_db = os.environ.get("RESMON_DB_PATH")
     os.environ["RESMON_DB_PATH"] = db_path
 
     try:
-        from resmon.storage.db import open_run, close_run, init_schema, series
+        from resmon.storage.db import close_run, init_schema, open_run, series
 
         # Initialize database
         con = sqlite3.connect(db_path)
@@ -470,9 +464,9 @@ def test_resmon_run_shutdown_persistence_direct() -> None:
         run_id = open_run(con, host="test", platform="test", python_version="3.10", interval_ms=5000)
 
         # Simulate sample collection and persistence
-        from resmon.storage.db import insert_sample
-        from resmon.collector.metrics import PsutilSource, SystemClock, Reading, Snapshot
+        from resmon.collector.metrics import PsutilSource, SystemClock
         from resmon.collector.rates import derive
+        from resmon.storage.db import insert_sample
 
         source = PsutilSource()
         clock = SystemClock()
@@ -521,8 +515,8 @@ def test_resmon_run_shutdown_persistence_direct() -> None:
 
 def test_resmon_run_with_short_interval() -> None:
     """resmon run with 1s interval collects samples quickly."""
-    import tempfile
     import os
+    import tempfile
 
     old_db = os.environ.get("RESMON_DB_PATH")
     db_path = os.path.join(tempfile.mkdtemp(), "resmon.db")
@@ -547,7 +541,7 @@ def test_resmon_run_with_short_interval() -> None:
         con = sqlite3.connect(db_path)
         cur = con.cursor()
         cur.execute("SELECT count(*) FROM samples")
-        sample_count = cur.fetchone()[0]
+        cur.fetchone()[0]
         # May have 0 samples if timing is unlucky, but the run should exist
         cur.execute("SELECT count(*) FROM runs")
         run_count = cur.fetchone()[0]

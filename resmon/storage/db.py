@@ -114,6 +114,27 @@ def quick_check(con: sqlite3.Connection):
     for required in ["samples", "runs", "episodes"]:
         if required not in tables:
             issues.append((f"missing_table_{required}", f"required table '{required}' is missing"))
+    # Check for orphan runs (open runs exist but no samples in the database)
+    if "runs" in tables:
+        cur.execute(
+            "SELECT COUNT(*) FROM runs WHERE ended_at_ms IS NULL"
+        )
+        open_runs = cur.fetchone()[0]
+        cur.execute(
+            "SELECT COUNT(*) FROM samples"
+        )
+        sample_count = cur.fetchone()[0]
+        if open_runs > 0 and sample_count == 0:
+            issues.append(("orphan_runs", f"found {open_runs} orphan run(s) with no samples"))
+    # Check for orphan episodes (episodes with non-existent run_id)
+    if "episodes" in tables and "runs" in tables:
+        cur.execute(
+            "SELECT COUNT(*) FROM episodes e LEFT JOIN runs r ON e.run_id = r.run_id "
+            "WHERE r.run_id IS NULL"
+        )
+        orphan_episode_count = cur.fetchone()[0]
+        if orphan_episode_count > 0:
+            issues.append(("orphan_episodes", f"found {orphan_episode_count} orphan episode(s) with invalid run_id"))
     return issues
 
 

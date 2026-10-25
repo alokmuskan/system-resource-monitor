@@ -6,6 +6,7 @@ API never build queries themselves.
 
 from __future__ import annotations
 
+import ast
 import sqlite3
 
 from resmon.collector.metrics import Reading
@@ -98,8 +99,7 @@ def latest_sample(con: sqlite3.Connection) -> Reading | None:
         disk_read_bps, disk_write_bps, disk_space_used, disk_space_total, \
         net_sent_bps, net_recv_bps, is_gap, avail_json = row
 
-    import json
-    availability = json.loads(avail_json) if avail_json else {}
+    availability = ast.literal_eval(avail_json) if avail_json else {}
 
     return Reading(
         ts_ms=ts_ms,
@@ -204,8 +204,7 @@ def series(
                 swap_used, disk_read_bps, disk_write_bps, disk_space_used,
                 disk_space_total, net_sent_bps, net_recv_bps, is_gap, avail_json,
             ) = row
-            import json
-            availability = json.loads(avail_json) if avail_json else {}
+            availability = ast.literal_eval(avail_json) if avail_json else {}
             results.append(
                 {
                     "ts_ms": ts_ms,
@@ -256,8 +255,7 @@ def series(
             swap_used, disk_read_bps, disk_write_bps, disk_space_used,
             disk_space_total, net_sent_bps, net_recv_bps, _is_gap, avail_json,
         ) = row
-        import json
-        availability = json.loads(avail_json) if avail_json else {}
+        availability = ast.literal_eval(avail_json) if avail_json else {}
         # Compute bucket-aggregated values: we just use the representative sample;
         # a full implementation would average across the bucket.
         results.append(

@@ -11,9 +11,7 @@ Two rule families answer complementary questions:
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from statistics import fmean, pstdev
-from typing import Optional
 
 # ---------------------------------------------------------------------------
 # Fixed guard constant C-02 (ANOMALY_DETECTION.md §6.1)
@@ -111,9 +109,9 @@ def z_score_trigger(
     window: list[float],  # rolling window (excludes current x until after eval)
     *,
     k: float = 3.0,  # P-23
-    floor: Optional[float] = None,  # P-32 per-metric floor; if None uses SIGMA_FLOOR
-    sigma_floor_map: Optional[dict[str, float]] = None,
-) -> Optional[bool]:
+    floor: float | None = None,  # P-32 per-metric floor; if None uses SIGMA_FLOOR
+    sigma_floor_map: dict[str, float] | None = None,
+) -> bool | None:
     """Evaluate one sample against the rolling z-score rule.
 
     Returns:
@@ -211,7 +209,7 @@ class ZScoreTriggerCounters:
         window_size: int = 300,  # P-22
         min_n: int = 60,  # P-24
         k: float = 3.0,  # P-23
-        sigma_floor_map: Optional[dict[str, float]] = None,
+        sigma_floor_map: dict[str, float] | None = None,
     ) -> None:
         self.window: list[float] = []  # rolling window of past values
         self.window_size = window_size
@@ -220,7 +218,7 @@ class ZScoreTriggerCounters:
         self.sigma_floor_map = sigma_floor_map or SIGMA_FLOOR
         self.state: str = "not_evaluable"  # not_evaluable | ok | breach
 
-    def record(self, x: float) -> Optional[bool]:
+    def record(self, x: float) -> bool | None:
         """Evaluate one sample against the z-score rule.
 
         Returns:

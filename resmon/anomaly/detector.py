@@ -22,16 +22,12 @@ States (from the state diagram in ANOMALY_DETECTION.md §4):
 
 from __future__ import annotations
 
-from collections import deque
-from typing import Deque, Dict, Optional, Tuple
-
 from resmon.anomaly.rules import (
     StaticTriggerCounters,
     ZScoreTriggerCounters,
     breach,
     clear_condition_percent,
     clear_condition_rate,
-    clear_needed_met,
     evaluate_severity,
 )
 
@@ -110,15 +106,15 @@ class EpisodeStateMachine:
         self,
         rule: str,
         metric: str,
-        is_rate: Dict[str, bool].map(lambda k: False),  # placeholder
+        is_rate: dict[str, bool].map(lambda k: False),  # placeholder
         # Per-rule config (static or z-score)
         trigger_samples: int = TRIGGER_SAMPLES,
         clear_samples: int = CLEAR_SAMPLES,
-        sigma_floor_map: Optional[dict[str, float]] = None,
+        sigma_floor_map: dict[str, float] | None = None,
         z_window: int = Z_WINDOW,
         z_min_n: int = Z_MIN_N,
         z_multiplier: float = Z_MULTIPLIER,
-        z_floor_map: Optional[dict[str, float]] = None,
+        z_floor_map: dict[str, float] | None = None,
     ) -> None:
         self.rule = rule
         self.metric = metric
@@ -143,13 +139,13 @@ class EpisodeStateMachine:
         self.state: str = self.STATE_WARMUP  # type: ignore[assignment]
 
         # Episode persistence fields (populated while open)
-        self.started_at_ms: Optional[int] = None  # first triggering sample
-        self.ended_at_ms: Optional[int] = None  # last abnormal sample
-        self.peak_value: Optional[float] = None  # max observed
+        self.started_at_ms: int | None = None  # first triggering sample
+        self.ended_at_ms: int | None = None  # last abnormal sample
+        self.peak_value: float | None = None  # max observed
         self.sample_count = 0  # evaluated, non-NULL samples while open
         self.severity: str = "warning"  # 'warning' | 'critical'
-        self.threshold_value: Optional[float] = None  # limit at open time
-        self.end_reason: Optional[str] = None  # set on close
+        self.threshold_value: float | None = None  # limit at open time
+        self.end_reason: str | None = None  # set on close
         self.detail: dict = {
             "rule": self.rule,
             "metric": self.metric,
@@ -178,12 +174,12 @@ class EpisodeStateMachine:
 
     def record_sample(
         self,
-        value: Optional[float],
+        value: float | None,
         ts_ms: int,
         *,
-        limit: Optional[float] = None,  # static threshold, optional for z-score
+        limit: float | None = None,  # static threshold, optional for z-score
         is_gap: bool = False,
-    ) -> Optional[str]:
+    ) -> str | None:
         """Process one sample and advance the state machine.
 
         Args:
@@ -427,7 +423,7 @@ class EpisodeStateMachine:
     # Internal: maybe upgrade severity in place
     # ------------------------------------------------------------------
 
-    def _maybe_upgrade_severity(self, value: float, limit: Optional[float]) -> None:
+    def _maybe_upgrade_severity(self, value: float, limit: float | None) -> None:
         """Upgrade severity if the new value crosses the critical band."""
         if limit is None:
             return
@@ -495,7 +491,7 @@ class EpisodeStateMachine:
         }
 
     @classmethod
-    def restore(cls, rule: str, metric: str, state_dict: dict) -> "EpisodeStateMachine":
+    def restore(cls, rule: str, metric: str, state_dict: dict) -> EpisodeStateMachine:
         """Restore a state machine from a checkpoint dict (FR-21 startup repair)."""
         instance = cls(
             rule=rule,

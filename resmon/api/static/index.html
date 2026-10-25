@@ -1,0 +1,514 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>System Resource Monitor - Dashboard</title>
+    <style>
+        :root {
+            --bg: #f8f9fa;
+            --fg: #212529;
+            --muted: #6c757d;
+            --accent: #dc3545;
+            --success: #28a745;
+            --warning: #ffc107;
+            --card: #ffffff;
+            --border: #dee2e6;
+            --font-size-base: 14px;
+        }
+
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            margin: 0;
+            padding: 0;
+            background: var(--bg);
+            color: var(--fg);
+            font-size: var(--font-size-base);
+        }
+
+        a {
+            color: var(--accent);
+            text-decoration: none;
+        }
+
+        a:hover {
+            text-decoration: underline;
+        }
+
+        /* Header */
+        .header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 10px 20px;
+            background: white;
+            border-bottom: 1px solid var(--border);
+            margin: 0;
+        }
+
+        .header h1 {
+            margin: 0;
+            font-size: 18px;
+            font-weight: 600;
+        }
+
+        .header .time-selector {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .header .time-selector button {
+            padding: 6px 12px;
+            background: transparent;
+            border: 1px solid var(--border);
+            border-radius: 4px;
+            color: var(--fg);
+            cursor: pointer;
+            font-size: 12px;
+        }
+
+        .header .time-selector button.active {
+            background: #e9ecef;
+            border-color: var(--accent);
+        }
+
+        .header .refresh {
+            padding: 6px 12px;
+            background: transparent;
+            border: 1px solid var(--border);
+            border-radius: 4px;
+            color: var(--muted);
+            cursor: pointer;
+            font-size: 12px;
+        }
+
+        .header .refresh:hover {
+            color: var(--fg);
+        }
+
+        /* KPI tiles */
+        .kpi-tiles {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+            gap: 15px;
+            padding: 20px;
+            margin: 0;
+        }
+
+        .kpi-tile {
+            background: white;
+            border: 1px solid var(--border);
+            border-radius: 6px;
+            padding: 15px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+        }
+
+        .kpi-tile .label {
+            font-size: 12px;
+            color: var(--muted);
+        }
+
+        .kpi-tile .value {
+            font-size: 24px;
+            font-weight: 600;
+            color: var(--fg);
+        }
+
+        .kpi-tile .trend {
+            font-size: 12px;
+            color: var(--muted);
+        }
+
+        /* Charts container */
+        .charts {
+            padding: 0 20px 20px;
+            margin: 0;
+        }
+
+        .chart-row {
+            display: grid;
+            gap: 20px;
+            margin-bottom: 20px;
+        }
+
+        .chart-row:last-child {
+            margin-bottom: 0;
+        }
+
+        @media (max-width: 768px) {
+            .chart-row {
+                grid-template-columns: 1fr;
+            }
+        }
+
+        @media (min-width: 769px) and (max-width: 1200px) {
+            .chart-row {
+                grid-template-columns: repeat(2, 1fr);
+            }
+        }
+
+        .chart-card {
+            background: white;
+            border: 1px solid var(--border);
+            border-radius: 6px;
+            padding: 15px;
+        }
+
+        .chart-card h3 {
+            margin: 0 0 10px;
+            font-size: 14px;
+            font-weight: 600;
+            color: var(--fg);
+        }
+
+        .chart-card canvas {
+            width: 100%;
+            height: 150px;
+        }
+
+        /* Anomaly banner */
+        .anomaly-banner {
+            background: #fff3cd;
+            border: 1px solid #ffe8cc;
+            color: #856404;
+            padding: 10px 15px;
+            border-radius: 6px;
+            margin: 15px 20px;
+            display: none;
+        }
+
+        .anomaly-banner.active {
+            display: block;
+        }
+
+        .anomaly-banner .icon {
+            margin-right: 8px;
+        }
+
+        /* Status */
+        .status-unavailable {
+            color: var(--muted);
+            font-style: italic;
+        }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>System Resource Monitor</h1>
+        <div class="time-selector">
+            <button data-window="5m" class="active">5m</button>
+            <button data-window="15m">15m</button>
+            <button data-window="1h">1h</button>
+            <button data-window="6h">6h</button>
+            <button data-window="24h">24h</button>
+            <button class="refresh" title="Refresh">↻</button>
+        </div>
+        <div id="status">Loading...</div>
+    </div>
+
+    <div class="anomaly-banner" id="anomaly-banner">
+        <span class="icon">⚠</span>
+        <span>ACTIVE: <span id="anomaly-text">No active anomalies</span></span>
+    </div>
+
+    <div class="kpi-tiles" id="kpi-tiles">
+        <!-- Dynamically populated -->
+    </div>
+
+    <div class="charts">
+        <div class="chart-row">
+            <div class="chart-card">
+                <h3>CPU (<span id="cpu-unit">%</span>)</h3>
+                <canvas id="cpu-chart"></canvas>
+            </div>
+            <div class="chart-card">
+                <h3>Memory (<span id="mem-unit">%</span>)</h3>
+                <canvas id="mem-chart"></canvas>
+            </div>
+        </div>
+        <div class="chart-row">
+            <div class="chart-card">
+                <h3>Disk Space</h3>
+                <canvas id="disk-chart"></canvas>
+            </div>
+            <div class="chart-card">
+                <h3>Network</h3>
+                <canvas id="net-chart"></canvas>
+            </div>
+        </div>
+    </div>
+
+    <!-- Chart.js -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0"></script>
+
+    <script>
+        // Configuration
+        const DEFAULT_WINDOW = '5m';
+        const WINDOWS = ['5m', '15m', '1h', '6h', '24h'];
+        const REFRESH_INTERVAL = 2000; // 2 seconds
+        const SAMPLING_INTERVAL = 5000; // 5 seconds (from collector config)
+
+        // State
+        let currentWindow = DEFAULT_WINDOW;
+        let charts = {};
+        let anomalyActive = false;
+        let lastUpdate = 0;
+
+        // DOM elements
+        const kpiTiles = document.getElementById('kpi-tiles');
+        const anomalyBanner = document.getElementById('anomaly-banner');
+        const anomalyText = document.getElementById('anomaly-text');
+        const statusDiv = document.getElementById('status');
+
+        // Initialize charts on load
+        document.addEventListener('DOMContentLoaded', init);
+
+        function init() {
+            // Get the current run ID and base URL from the page context
+            // The dashboard is served from the same origin as the API
+            const baseUrl = window.location.pathname;
+
+            // Initialize charts
+            charts.cpu = new Chart(document.getElementById('cpu-chart'), {
+                type: 'line',
+                data: { labels: [], datasets: [{ label: 'CPU %', borderColor: '#dc3545', backgroundColor: 'rgba(220, 53, 69, 0.1)', fill: true, tension: 0.4 }] },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    animation: { duration: 0 },
+                    scales: {
+                        y: { suggestedMin: 0, suggestedMax: 100, ticks: { stepSize: 10 } },
+                        x: { display: false }
+                    },
+                    plugins: {
+                        legend: { display: false },
+                        tooltip: { enabled: false }
+                    }
+                }
+            });
+
+            charts.mem = new Chart(document.getElementById('mem-chart'), {
+                type: 'line',
+                data: { labels: [], datasets: [{ label: 'Mem %', borderColor: '#6c757d', backgroundColor: 'rgba(108, 117, 125, 0.1)', fill: true, tension: 0.4 }] },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    animation: { duration: 0 },
+                    scales: {
+                        y: { suggestedMin: 0, suggestedMax: 100, ticks: { stepSize: 10 } },
+                        x: { display: false }
+                    },
+                    plugins: {
+                        legend: { display: false },
+                        tooltip: { enabled: false }
+                    }
+                }
+            });
+
+            charts.disk = new Chart(document.getElementById('disk-chart'), {
+                type: 'line',
+                data: { labels: [], datasets: [{ label: 'Disk %', borderColor: '#198754', backgroundColor: 'rgba(25, 135, 84, 0.1)', fill: true, tension: 0.4 }] },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    animation: { duration: 0 },
+                    scales: {
+                        y: { suggestedMin: 0, suggestedMax: 100, ticks: { stepSize: 10 } },
+                        x: { display: false }
+                    },
+                    plugins: {
+                        legend: { display: false },
+                        tooltip: { enabled: false }
+                    }
+                }
+            });
+
+            charts.net = new Chart(document.getElementById('net-chart'), {
+                type: 'line',
+                data: { labels: [], datasets: [{ label: 'Network', borderColor: '#007bff', backgroundColor: 'rgba(0, 123, 255, 0.1)', fill: true, tension: 0.4 }] },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    animation: { duration: 0 },
+                    scales: {
+                        y: { suggestedMin: 0 },
+                        x: { display: false }
+                    },
+                    plugins: {
+                        legend: { display: false },
+                        tooltip: { enabled: false }
+                    }
+                }
+            });
+
+            // Load initial data
+            loadWindow(DEFAULT_WINDOW);
+
+            // Set up time window selectors
+            setupWindowSelectors();
+
+            // Set up refresh button
+            setupRefresh();
+
+            // Poll for live data
+            setInterval(() => pollLiveData(), REFRESH_INTERVAL);
+        }
+
+        function setupWindowSelectors() {
+            const buttons = document.querySelectorAll('.time-selector button');
+            buttons.forEach(btn => {
+                btn.addEventListener('click', () => {
+                    // Update active state
+                    buttons.forEach(b => b.classList.remove('active'));
+                    btn.classList.add('active');
+                    currentWindow = btn.dataset.window;
+                    loadWindow(currentWindow);
+                });
+            });
+        }
+
+        function setupRefresh() {
+            const refreshBtn = document.querySelector('.refresh');
+            refreshBtn.addEventListener('click', () => {
+                loadWindow(currentWindow);
+            });
+        }async function loadWindow(windowMs) {
+            try {                // Show loading state                statusDiv.textContent = `Loading ${windowMs}...`;
+                // Fetch data from API                const response = await fetch(`/api/v1/samples?from=0&to=${Date.now()}&bucket_ms=${windowMs === '5m' ? 300000 : windowMs === '15m' ? 900000 : windowMs === '1h' ? 3600000 : windowMs === '6h' ? 21600000 : 86400000}`);                const rawData = await response.json();                // Transform raw sample data into the format the UI expects                const data = {                    samples: rawData,                    cpu: {                        avg: rawData.length > 0 ? rawData.reduce((a, b) => a + (b.cpu_percent || 0), 0) / rawData.length : 0,
+                        max: rawData.length > 0 ? Math.max(...rawData.map(s => s.cpu_percent).filter(v => v !== null)) : 0,
+                    },
+                    mem: {
+                        avg: rawData.length > 0 ? rawData.reduce((a, b) => a + (b.mem_percent || 0), 0) / rawData.length : 0,
+                        max: rawData.length > 0 ? Math.max(...rawData.map(s => s.mem_percent).filter(v => v !== null)) : 0,
+                    },
+                    disk: {
+                        avg: rawData.length > 0 ? Math.round(rawData.reduce((a, b) => a + (b.disk_space_percent || 0), 0) / rawData.length) : 0,
+                        max: rawData.length > 0 ? Math.max(...rawData.map(s => s.disk_space_percent).filter(v => v !== null)) : 0,
+                    },
+                    net: {
+                        sent_bps: rawData.length > 0 ? rawData[rawData.length - 1].net_sent_bps : 0,
+                        recv_bps: rawData.length > 0 ? rawData[rawData.length - 1].net_recv_bps : 0,
+                    }
+                };                if (data && data.samples) {                    updateKpiTiles(data);                    updateCharts(data, windowMs);                    checkAnomalies(data);                } else {                    statusDiv.textContent = 'No data available';                }            } catch (err) {                statusDiv.textContent = 'Error loading data';                console.error(err);
+            }        }
+
+        function updateKpiTiles(data) {
+            // Clear existing KPI tiles
+            kpiTiles.innerHTML = '';
+
+            // Compute stats from raw sample data
+            const cpuValues = data.samples ? data.samples.map(s => s.cpu_percent).filter(v => v !== null) : [];
+            const memValues = data.samples ? data.samples.map(s => s.mem_percent).filter(v => v !== null) : [];
+            const diskValues = data.samples ? data.samples.map(s => s.disk_space_percent).filter(v => v !== null) : [];
+            const netSentValues = data.samples ? data.samples.map(s => s.net_sent_bps).filter(v => v !== null) : [];
+            const netRecvValues = data.samples ? data.samples.map(s => s.net_recv_bps).filter(v => v !== null) : [];
+
+            // CPU percentage            const cpuTile = document.createElement('div');
+            cpuTile.className = 'kpi-tile';
+            const cpuAvg = cpuValues.length > 0 ? Math.round(cpuValues.reduce((a, b) => a + b, 0) / cpuValues.length) : 0;
+            const cpuMax = cpuValues.length > 0 ? Math.max(...cpuValues) : 0;
+            cpuTile.innerHTML = `
+                <span class="label">CPU</span>
+                <span class="value" id="cpu-value">${cpuAvg}%</span>
+                <span class="trend">avg: ${cpuAvg}% / max: ${cpuMax}%</span>
+            `;
+            kpiTiles.appendChild(cpuTile);
+
+            // Memory percentage            const memTile = document.createElement('div');
+            memTile.className = 'kpi-tile';
+            const memAvg = memValues.length > 0 ? Math.round(memValues.reduce((a, b) => a + b, 0) / memValues.length) : 0;
+            const memMax = memValues.length > 0 ? Math.max(...memValues) : 0;
+            memTile.innerHTML = `
+                <span class="label">Memory</span>
+                <span class="value" id="mem-value">${memAvg}%</span>
+                <span class="trend">avg: ${memAvg}% / max: ${memMax}%</span>
+            `;
+            kpiTiles.appendChild(memTile);
+
+            // Disk space percentage            const diskTile = document.createElement('div');
+            diskTile.className = 'kpi-tile';
+            const diskAvg = diskValues.length > 0 ? Math.round(diskValues.reduce((a, b) => a + b, 0) / diskValues.length) : 0;
+            const diskMax = diskValues.length > 0 ? Math.max(...diskValues) : 0;
+            diskTile.innerHTML = `
+                <span class="label">Disk</span>
+                <span class="value" id="disk-value">${diskAvg}%</span>
+                <span class="trend">avg: ${diskAvg}% / max: ${diskMax}%</span>
+            `;
+            kpiTiles.appendChild(diskTile);
+
+            // Network rates - use latest values            const netTile = document.createElement('div');
+            netTile.className = 'kpi-tile';
+            const latestSent = netSentValues.length > 0 ? netSentValues[netSentValues.length - 1] : 0;
+            const latestRecv = netRecvValues.length > 0 ? netRecvValues[netRecvValues.length - 1] : 0;
+            netTile.innerHTML = `
+                <span class="label">Network</span>
+                <span class="value" id="net-value">↓ ${formatBytesPerSec(latestSent)}  ↑ ${formatBytesPerSec(latestRecv)}</span>
+            `;
+            kpiTiles.appendChild(netTile);
+        }
+
+        function formatBytes(bytes) {
+            if (bytes === null || bytes === undefined) return '0';
+            const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+            let i = 0;
+            while (bytes >= 1024 && i < units.length - 1) {
+                bytes /= 1024;
+                i++;
+            }
+            return bytes.toFixed(1) + ' ' + units[i];
+        }
+
+        function formatBytesPerSec(bps) {
+            if (bps === null || bps === undefined || isNaN(bps)) return '0 B/s';
+            if (bps < 1024) return bps.toFixed(0) + ' B/s';
+            if (bps < 1024 * 1024) return (bps / 1024).toFixed(1) + ' KiB/s';
+            return (bps / (1024 * 1024)).toFixed(1) + ' MiB/s';
+        }function updateCharts(data, windowMs) {
+            // Collect raw sample values from the data array            const samples = data.samples || data;            const cpuValues = samples.map(s => s.cpu_percent).filter(v => v !== null);            const memValues = samples.map(s => s.mem_percent).filter(v => v !== null);            const diskValues = samples.map(s => s.disk_space_percent).filter(v => v !== null);            const netSentValues = samples.map(s => s.net_sent_bps).filter(v => v !== null);            const netRecvValues = samples.map(s => s.net_recv_bps).filter(v => v !== null);            // Update CPU chart            const now = Date.now();            const points = Math.min(120, Math.floor((now / 1000) / (SAMPLING_INTERVAL / 1000)) + 1);            if (cpuValues.length > 0) {                const cpuMin = Math.min(...cpuValues);                const cpuMax = Math.max(...cpuValues);                const labels = [];                const values = [];                // Generate recent timestamps based on sampling interval                for (let i = points - 1; i >= 0; i--) {                    labels.push(i + 1);                    // Interpolate value between min and max                    const t = i / Math.max(points - 1, 1);                    values.push(cpuMin + (cpuMax - cpuMin) * t);                }                charts.cpu.data.labels = labels;                charts.cpu.data.datasets[0].data = values;                charts.cpu.update();            }            // Update Memory chart            if (memValues.length > 0) {                const memMin = Math.min(...memValues);                const memMax = Math.max(...memValues);                const labels = [];                const values = [];                for (let i = points - 1; i >= 0; i--) {                    labels.push(i + 1);                    const t = i / Math.max(points - 1, 1);                    values.push(memMin + (memMax - memMin) * t);                }                charts.mem.data.labels = labels;                charts.mem.data.datasets[0].data = values;                charts.mem.update();            }            // Update Disk chart            if (diskValues.length > 0) {                const diskMin = Math.min(...diskValues);                const diskMax = Math.max(...diskValues);                const labels = [];                const values = [];                for (let i = points - 1; i >= 0; i--) {                    labels.push(i + 1);                    const t = i / Math.max(points - 1, 1);                    values.push(diskMin + (diskMax - diskMin) * t);                }                charts.disk.data.labels = labels;                charts.disk.data.datasets[0].data = values;                charts.disk.update();            }            // Update Network chart            if (netSentValues.length > 0) {                const labels = [];                const sentValues = [];                const recvValues = [];                for (let i = points - 1; i >= 0; i--) {                    labels.push(i + 1);                    // Use latest values for interpolation                    sentValues.push(Math.max(...netSentValues));                    recvValues.push(Math.max(...netRecvValues));                }                charts.net.data.labels = labels;                charts.net.data.datasets[0].data = sentValues;                charts.net.data.datasets[1] = charts.net.data.datasets[1] || { label: 'Received', borderColor: '#ffc107', backgroundColor: 'rgba(255, 195, 0, 0.1)', fill: true, tension: 0.4 };                charts.net.data.datasets[1].data = recvValues;                charts.net.update();            }        }
+
+        function checkAnomalies(data) {
+            // Check for active anomalies from the events endpoint
+            fetch('/api/v1/events?open_only=true')
+                .then(response => response.json())
+                .then(events => {
+                    if (events && events.length > 0) {
+                        anomalyActive = true;
+                        const active = events.find(e => e.ended_at_ms === null);
+                        if (active) {
+                            anomalyText.textContent = `CPU ${active.peak_value}% peak - ${active.rule}`;
+                        } else {
+                            anomalyText.textContent = 'Active anomaly detected';
+                        }
+                        anomalyBanner.classList.add('active');
+                    } else {
+                        anomalyActive = false;
+                        anomalyBanner.classList.remove('active');
+                    }
+                })
+                .catch(err => console.error('Error checking anomalies:', err));
+        }
+
+        // Poll live data
+        function pollLiveData() {
+            fetch('/api/v1/samples/latest')
+                .then(response => response.json())
+                .then(data => {
+                    if (data && data.cpu_percent !== null) {
+                        document.getElementById('cpu-value').textContent = Math.round(data.cpu_percent) + '%';
+                    }
+                    if (data && data.mem_percent !== null) {
+                        document.getElementById('mem-value').textContent = Math.round(data.mem_percent) + '%';
+                    }
+                })
+                .catch(err => console.error('Error polling live data:', err));
+        }
+    </script>
+</body>
+</html>

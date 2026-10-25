@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 import sys
+
 sys.path.insert(0, '/d/User/Desktop/system-resource-monitor')
 
-from resmon.storage.db import init_schema
 import sqlite3
+
+from resmon.storage.db import init_schema
 
 con = sqlite3.connect(':memory:')
 init_schema(con)

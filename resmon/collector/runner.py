@@ -12,25 +12,23 @@ never replayed as a burst.
 
 from __future__ import annotations
 
-import logging
 import threading
 import time
-from resmon.storage.db import connect, init_schema, insert_sample, close_run
-import threading
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from resmon.collector.metrics import (
     Clock,
+    PsutilSource,
     Reading,
     Snapshot,
+    SystemClock,
     collect,
     prime_cpu,
-    PsutilSource,
-    SystemClock,
 )
 from resmon.collector.rates import derive
+from resmon.storage.db import close_run, connect, init_schema, insert_sample
 
 # C-03 (PROJECT_SPECIFICATION.md §6.1): occupancy is sampled every 30th tick and the last known
 # value is repeated in the rows between, so every stored row stays self-contained. Fixed, not a

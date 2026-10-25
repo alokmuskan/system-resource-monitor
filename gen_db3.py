@@ -264,7 +264,6 @@ lines.append('')
 
 # Write the file with Unix line endings (no \r)
 with open(db_path, 'w', encoding='utf-8', newline='') as f:
-    for line in lines:
-        f.write(line + '\n')
+    f.writelines(line + '\n' for line in lines)
 
 print(f'Written {db_path}')

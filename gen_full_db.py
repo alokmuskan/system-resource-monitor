@@ -260,7 +260,6 @@ content_lines = [
 ]
 
 with open(db_path, 'w', encoding='utf-8', newline='') as f:
-    for line in content_lines:
-        f.write(line + '\n')
+    f.writelines(line + '\n' for line in content_lines)
 
 print(f'Written {db_path}')
