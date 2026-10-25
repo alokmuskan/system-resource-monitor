@@ -268,9 +268,20 @@ def cmd_run(
     # Start the FastAPI server for the dashboard (Phase 5)
     static_dir = Path(__file__).parent.parent / "api" / "static"
     app = create_app(static_dir=str(static_dir))
+    # Ensure a clean shutdown when Ctrl+C is pressed
+    # The signal handler will set stop_event, which unblocks the main thread
     server_thread = threading.Thread(target=uvicorn.run, args=(app,), kwargs={"host": "0.0.0.0", "port": config.api.port}, daemon=True)
     server_thread.start()
     write_err(f"Dashboard server started at http://localhost:{config.api.port}")
+
+    try:
+        stop_event.wait()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        # Restore original signal handlers before exiting
+        signal.signal(signal.SIGINT, old_handler)
+        signal.signal(signal.SIGTERM, old_handler_sigterm)
 
     try:
         # Wait for the stop event; the loop runs in background
