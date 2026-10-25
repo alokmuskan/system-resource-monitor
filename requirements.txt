@@ -1,0 +1,6 @@
+# Runtime dependencies (TECH_STACK.md §9): each maps to a requirement in
+# PROJECT_SPECIFICATION.md §5. No other runtime dependency is permitted without a
+# DECISIONS.md entry that records the rejected alternatives.
+psutil>=7.0,<8.0
+fastapi>=0.115,<1.0
+uvicorn>=0.30,<1.0

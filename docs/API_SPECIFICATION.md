@@ -1,0 +1,519 @@
+# API Specification
+
+| Field | Value |
+|---|---|
+| Document status | Draft for review |
+| Version | 0.1.0 (contract version `v1`) |
+| Depends on | `PROJECT_SPECIFICATION.md` §7 (units, timestamps), P-10/P-29; `DATABASE_DESIGN.md` §6 (queries); `ANOMALY_DETECTION.md` (event fields) |
+| Implements | FR-08, FR-09, FR-12, FR-16, FR-20, E-13…E-15, NFR-04 |
+| Last updated | 2026-10-25 |
+
+**Is a separate API needed?** Yes — but not a separate *service*. The dashboard is a static page that needs
+data, so the application exposes a small read-only HTTP API. That API is the boundary between "measurement"
+and "presentation", which is also why the charts cannot invent numbers of their own. There is **no second
+process and no public/remote API**; the contract below is served by the same process that samples
+(`SYSTEM_ARCHITECTURE.md` §1).
+
+---
+
+## 1. Conventions
+
+| Topic | Rule |
+|---|---|
+| Base path | `/api/v1` (P-29). Breaking changes → `/api/v2`; additive fields do not bump the version |
+| Base URL | `http://127.0.0.1:8000` (P-03) |
+| Methods | `GET` only in v1. The API is read-only; nothing in the UI mutates history |
+| Content type | `application/json; charset=utf-8` (UTF-8, no BOM) |
+| Timestamps in requests | **Epoch milliseconds as a decimal integer** (`from`, `to`, `bucket`). No ISO strings in query parameters: URLs then carry no timezone ambiguity or `+`/`:` encoding traps |
+| Timestamps in responses | Both `ts_ms` (integer, epoch ms UTC) and `ts_iso` (ISO-8601 UTC, e.g. `2026-10-25T09:14:03.250Z`). Clients use `ts_ms` for arithmetic and `ts_iso` for display/debugging |
+| Units in responses | Percent 0–100, rounded to 1 decimal (CPU as measured, memory and disk space derived server-side); bytes (integer); bytes/s (float, **unrounded** — a 1-decimal rate would quantise a 4 KiB/s trickle to `0.0`). **No MiB/MB conversion in the API** — the UI formats (specification §7) |
+| Missing values | JSON `null`, never `0`, never an omitted key (stable shape for the client) |
+| Naming | `snake_case` fields, plural resources, metric ids from `ANOMALY_DETECTION.md` §2 (`cpu`, `memory`, `disk_read`, `disk_write`, `net_sent`, `net_recv`) |
+| Ordering | Series ascending by time; event lists descending by `started_at_ms` |
+| Limits | Every array is bounded (P-10 for points, `limit` for events). No endpoint can return unbounded data |
+| Auth | None (localhost, single user). Documented limitation, not an oversight |
+| CORS | Not enabled: the dashboard is same-origin. A cross-origin client is not supported in v1 |
+| Compression | Starlette's `GZipMiddleware` (not Uvicorn itself, which has none) may compress responses > 500 B; clients must not assume it |
+| Rate limiting | None; the expected load is one or two local tabs polling at ≤ 1 Hz |
+| Interactive docs | `/openapi.json` is generated locally; `/docs` renders Swagger UI, whose JS/CSS assets are fetched **from a CDN by FastAPI's default template**. `/docs` is therefore a development aid, never part of the dashboard: the dashboard does not link to it, and NFR-10's offline claim applies to the dashboard (T-E2E-01). For a strictly offline session use `/openapi.json` or set `api.docs_enabled = false` |
+
+**Contract enforcement.** The Pydantic models in `resmon/api/schemas.py` are the machine-readable twin of this
+document. `GET /openapi.json` must describe every endpoint below; a mismatch is a documentation defect found
+by the contract test T-API-09, which asserts the presence and required fields of each path.
+
+---
+
+## 2. Endpoint summary
+
+| # | Method | Path | Purpose | Polled by UI |
+|---|---|---|---|---|
+| 1 | GET | `/api/v1/health` | Liveness, collector state, storage state, metric availability | every 5 s |
+| 2 | GET | `/api/v1/system` | Static host facts (CPU counts, RAM total, platform, interfaces, volumes) | once at load |
+| 3 | GET | `/api/v1/samples/latest` | Most recent sample (live KPI tiles, live chart point) | every P-04 |
+| 4 | GET | `/api/v1/samples` | Historical series for a range, auto-bucketed | on window change and every P-04 when following live |
+| 5 | GET | `/api/v1/events` | Anomaly episodes, filtered | every P-04 (open) / on window change |
+| 6 | GET | `/api/v1/events/{id}` | One episode with full `detail` | on marker click |
+| 7 | GET | `/api/v1/summary` | Min/avg/max/p95 per metric over a window (report numbers) | on demand |
+| 8 | GET | `/` and `/static/*` | Dashboard assets (not part of the JSON API) | browser |
+
+Deliberately absent: mutation endpoints (pause/resume is OE-06), delete endpoints (pruning is a CLI/ops
+concern), authentication endpoints, per-process endpoints (OE-01), export endpoints (OE-02).
+
+---
+
+## 3. Shared object schemas
+
+### 3.1 `Sample`
+
+```json
+{
+  "ts_ms": 1792286413123,
+  "ts_iso": "2026-10-25T09:20:13.123Z",
+  "interval_ms": 5003,
+  "is_gap": false,
+  "cpu_percent": 57.5,
+  "mem_total_bytes": 17045676032,
+  "mem_used_bytes": 9827139584,
+  "mem_available_bytes": 7218544640,
+  "mem_percent": 57.7,
+  "swap_used_bytes": 1268723712,
+  "disk_read_bps": 1424000.0,
+  "disk_write_bps": 0.0,
+  "disk_space_used_bytes": 201250991104,
+  "disk_space_total_bytes": 511101108224,
+  "disk_space_percent": 39.4,
+  "net_sent_bps": 48213.0,
+  "net_recv_bps": 1183721.5,
+  "availability": {
+    "cpu": "ok", "memory": "ok", "disk_io": "ok",
+    "disk_space": "ok", "network": "ok"
+  }
+}
+```
+
+| Field | Type | Null? | Meaning |
+|---|---|---|---|
+| `ts_ms` | integer | no | Sample completion time, epoch ms UTC (P-27) |
+| `ts_iso` | string | no | Same instant as ISO-8601 UTC with milliseconds and `Z` |
+| `interval_ms` | integer | no | Measured monotonic interval for this sample (RC-03) |
+| `is_gap` | boolean | no | True when the previous sample was more than P-11 earlier (P-11 is itself a gap threshold: gap factor × interval, 3 s by default) (RC-08) |
+| `cpu_percent` | number | yes | 0–100 of total logical capacity |
+| `mem_total_bytes` | integer | yes | Physical memory |
+| `mem_used_bytes` | integer | yes | Memory in use as reported by the OS |
+| `mem_available_bytes` | integer | yes | Memory obtainable without swapping |
+| `mem_percent` | number | yes | **Derived server-side:** `(total − available) / total × 100`; `null` if either input is `null` |
+| `swap_used_bytes` | integer | yes | Swap/pagefile in use |
+| `disk_read_bps`, `disk_write_bps` | number | yes | Bytes/s across all block devices |
+| `disk_space_used_bytes`, `disk_space_total_bytes` | integer | yes | Occupancy of the monitored path (P-31) |
+| `disk_space_percent` | number | yes | **Derived server-side:** `used / total × 100` |
+| `net_sent_bps`, `net_recv_bps` | number | yes | Bytes/s across all interfaces as reported by the OS (includes loopback and virtual adapters, L-04) |
+| `availability` | object | no | Per-group status: `ok`, `unavailable`, `unsupported`, `access_denied`, `error` |
+
+`mem_percent` and `disk_space_percent` appear only in API responses. They are **never stored**
+(`DATABASE_DESIGN.md` §1), which is why they are flagged as derived here.
+
+### 3.2 `SeriesPoint`
+
+Used by `/samples` when bucketing is in effect. It carries the per-point values the four charts need
+(`cpu_percent`, memory bytes + percent, disk and network rates), **not** `swap_used_bytes`,
+`disk_space_*`, or `availability` — those are properties of an instant, read from `/samples/latest` and
+`/health`. Additionally:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `sample_count` | integer | How many stored samples were averaged into this bucket (1 when `bucket_applied_ms` equals a single interval) |
+| `any_gap` | boolean | At least one sample in the bucket was a gap; the UI must break the line here |
+
+When a bucket average is computed, `mem_percent` is derived from the **averaged** bytes, so percent and bytes
+in the same point always agree.
+
+### 3.3 `Event`
+
+```json
+{
+  "id": 41,
+  "rule": "static_threshold",
+  "metric": "cpu",
+  "severity": "critical",
+  "started_at_ms": 1792286701000,
+  "started_iso": "2026-10-25T09:25:01.000Z",
+  "ended_at_ms": 1792286754000,
+  "ended_iso": "2026-10-25T09:25:54.000Z",
+  "duration_ms": 53000,
+  "peak_value": 98.2,
+  "threshold_value": 85.0,
+  "sample_count": 53,
+  "is_open": false,
+  "end_reason": "cleared"
+}
+```
+
+| Field | Type | Null? | Meaning |
+|---|---|---|---|
+| `id` | integer | no | Database id, stable, used to fetch detail |
+| `rule` | string | no | `static_threshold` \| `zscore` |
+| `metric` | string | no | One of the six metric ids |
+| `severity` | string | no | `warning` \| `critical` (per-sample max, `ANOMALY_DETECTION.md` §5.1) |
+| `started_at_ms` / `started_iso` | integer / string | no | First triggering sample |
+| `ended_at_ms` / `ended_iso` | integer / string | **yes** | Last abnormal sample; `null` while open |
+| `duration_ms` | integer | yes | `ended − started`; `null` while open (the UI shows elapsed time itself) |
+| `peak_value` | number | no | Maximum observed value during the episode |
+| `threshold_value` | number | no | Limit in force at open (percent or bytes/s) |
+| `sample_count` | integer | no | Evaluated non-`null` samples inside the episode |
+| `is_open` | boolean | no | Convenience flag = `ended_at_ms is null` |
+| `end_reason` | string | yes | `cleared` \| `collector_gap` \| `shutdown_unknown` \| `manual`; `null` while open |
+
+`detail` (the JSON blob from `ANOMALY_DETECTION.md` §8) is **excluded** from list responses and returned only by
+`/events/{id}`, to keep the list small.
+
+### 3.4 `Error`
+
+```json
+{
+  "error": {
+    "code": "invalid_range",
+    "message": "from must be less than to",
+    "details": { "from": 1792286800000, "to": 1792286700000 }
+  }
+}
+```
+
+| Code | HTTP | When |
+|---|---|---|
+| `invalid_parameter` | 400 / 422 | Wrong type, out of range, unknown enum value (including FastAPI's own validation, remapped by an exception handler) |
+| `invalid_range` | 400 | `from >= to`, or a range so large it exceeds the retention window by more than one allowed multiple |
+| `not_found` | 404 | Unknown event id, or unknown path |
+| `storage_unavailable` | 503 | Database is missing, unreadable, or failed `quick_check` |
+| `internal_error` | 500 | Unexpected failure; the message is generic and the traceback is only in the log (never leaked) |
+
+Every error body uses the same envelope. FastAPI's default `{"detail": …}` shape is **not** returned, because
+a client should not need two parsers. This is enforced by a custom `RequestValidationError` handler
+(T-API-08).
+
+---
+
+## 4. Endpoints
+
+### 4.1 `GET /api/v1/health`
+
+Liveness and degradation report (FR-20, FR-16). Returns **200** whenever the process can answer; the `status`
+field carries the verdict. (A 503 here would make the dashboard treat "collector stalled" as "server down",
+which is the opposite of what a monitoring UI needs.)
+
+```json
+{
+  "status": "ok",
+  "app_version": "0.1.0",
+  "uptime_s": 3120.4,
+  "collector": {
+    "state": "running",
+    "run_id": 7,
+    "interval_ms": 5000,
+    "last_sample_ts_ms": 1792286413123,
+    "last_sample_age_ms": 2140,
+    "samples_written": 624,
+    "samples_skipped": 0,
+    "write_errors": 0,
+    "metric_errors": 0
+  },
+  "storage": {
+    "schema_version": 1,
+    "writable": true,
+    "size_bytes": 41263104,
+    "last_prune_ts_ms": 1792282800000
+  },
+  "metrics_available": {
+    "cpu": "ok", "memory": "ok", "disk_io": "ok",
+    "disk_space": "ok", "network": "ok"
+  },
+  "thresholds": {
+    "cpu_percent": 85.0,
+    "memory_percent": 90.0,
+    "disk_read_bps": 20971520.0,
+    "disk_write_bps": 20971520.0,
+    "net_sent_bps": 5242880.0,
+    "net_recv_bps": 5242880.0
+  },
+  "warnings": []
+}
+```
+
+| Field | Values | Rule |
+|---|---|---|
+| `status` | `ok` \| `degraded` \| `stalled` | Precedence, evaluated in order: (1) **`degraded`** if `storage.writable` is false, `write_errors > 0`, or any group is `error`; (2) **`stalled`** if a collector is expected in this process **and** `last_sample_age_ms > max(3 × interval_ms, 5000)`; (3) otherwise **`ok`**. `degraded` outranks `stalled` because a storage failure is what *causes* the staleness (E-06) and the red banner keys on it; the age remains visible in `last_sample_age_ms` |
+| `collector.state` | `running` \| `stopped` \| `stalled` | `stopped` when the process runs in `serve`-only mode (no collector was started — expected, not a fault); `stalled` when a collector *is* expected but has not written within the stall threshold; `running` otherwise. In `serve` mode the age check in `status` is skipped, so a stopped collector reports `ok` rather than an alarm |
+| `collector.run_id` | integer \| null | The `collector_runs` row being written; `null` in `serve` mode, where this process owns no run |
+| `collector.samples_written`, `samples_skipped`, `write_errors`, `metric_errors` | integer | Per-process counters for the current run; all `0` in `serve` mode. They intentionally reset on restart — cumulative history belongs in the database (`collector_runs`), not in a health payload |
+| `last_sample_age_ms` | integer \| null | `null` if there are no samples at all |
+| `metrics_available.*` | `ok` \| `unavailable` \| `unsupported` \| `access_denied` \| `error` | Derived from the latest sample plus the run's platform; `unsupported` (e.g. macOS disk I/O, L-06) is expected and does **not** degrade health |
+| `thresholds` | object | **Read-only** static thresholds in force (P-12…P-17), so the UI can state them without hardcoding. Not writable in v1 |
+| `warnings` | array of strings | Human-readable, displayable as-is, e.g. `"disk I/O unsupported on this platform"` |
+
+`storage.size_bytes` is the database file size (not including `-wal`).
+
+### 4.2 `GET /api/v1/system`
+
+Static host facts, fetched once per page load. No `psutil` calls per request beyond cheap cached values
+collected at startup.
+
+```json
+{
+  "host": "DESKTOP-ABC123",
+  "platform": "Windows-11-10.0.22631-SP0",
+  "python_version": "3.13.5",
+  "psutil_version": "7.2.2",
+  "boot_time_ms": 1792286413095,
+  "ui_refresh_ms": 1000,
+  "cpu": { "logical": 12, "physical": 8 },
+  "mem_total_bytes": 17045676032,
+  "swap_total_bytes": 4294967296,
+  "volumes": [
+    { "device": "D:\\", "fstype": "NTFS", "total_bytes": 511101108224, "used_bytes": 201250991104 }
+  ],
+  "interfaces": ["Wi-Fi", "Ethernet", "Loopback Pseudo-Interface 1"],
+  "monitored_disk_space_path": "D:\\"
+}
+```
+
+`interfaces` is informational only; the aggregate network metric covers all of them (L-04). Fields that cannot
+be determined on the platform are `null` (e.g. `cpu.physical` on some systems) — never guessed.
+`ui_refresh_ms` (P-04) seeds the dashboard's refresh selector; it is informational and never affects collection.
+Everything here is captured once at startup, so this endpoint costs no `psutil` calls per request.
+
+### 4.3 `GET /api/v1/samples/latest`
+
+The newest stored sample (FR-08). This is the only endpoint the live KPI tiles need.
+
+| Status | Body |
+|---|---|
+| 200 | a `Sample` |
+| 404 | `not_found` with `message: "no samples recorded yet"` (startup before the first tick, or an empty DB) |
+
+The UI must handle 404 as "collecting…", not as an error (§5 of `DASHBOARD_SPECIFICATION.md`).
+
+### 4.4 `GET /api/v1/samples`
+
+Historical series for charts (FR-09). Returns one array of points covering all metrics, not one array per
+metric: the charts share a timeline, and a single response keeps the four panels aligned.
+
+| Parameter | Type | Default | Rules |
+|---|---|---|---|
+| `from` | integer (epoch ms) | `to − 5 min` | Must be < `to` |
+| `to` | integer (epoch ms) | `now_ms` | A value beyond `now + 60 s` is clamped to that bound (not rejected), tolerating small client-clock skew |
+| `bucket` | integer (ms) | auto | Minimum 1; if omitted or too small, the server raises it so that points ≤ P-10 (1200) |
+
+Response `200`:
+
+```json
+{
+  "from_ms": 1792286113000,
+  "to_ms": 1792286413000,
+  "requested_bucket_ms": 0,
+  "bucket_applied_ms": 5000,
+  "max_points": 1200,
+  "point_count": 60,
+  "retention_limited": false,
+  "interval_ms": 5000,
+  "points": [
+    {
+      "ts_ms": 1792286113000,
+      "ts_iso": "2026-10-25T09:15:13.000Z",
+      "sample_count": 1,
+      "any_gap": false,
+      "cpu_percent": 31.2,
+      "mem_total_bytes": 17045676032,
+      "mem_used_bytes": 9000000000,
+      "mem_available_bytes": 8045676032,
+      "mem_percent": 52.8,
+      "disk_read_bps": 0.0,
+      "disk_write_bps": 189440.5,
+      "net_sent_bps": 12000.0,
+      "net_recv_bps": 480000.0
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `requested_bucket_ms` | What the client asked for (`0` = auto) |
+| `bucket_applied_ms` | What the server actually used (P-10 enforcement) |
+| `point_count` | `points.length`, so the client need not trust its own parse |
+| `retention_limited` | True when `from_ms` is older than the retention cutoff; the series starts at the oldest surviving row (E-13). Not an error |
+| `interval_ms` | Configured sampling interval at request time (informational; historical rows may have used a different one) |
+
+Empty range → `200` with `"points": []`, `"point_count": 0` (E-14). The UI shows a "no data in this range"
+message; it must not render an empty chart as if the value were zero.
+
+Validation errors → `400 invalid_range` / `invalid_parameter` (E-15).
+
+### 4.5 `GET /api/v1/events`
+
+Anomaly episodes (FR-12).
+
+| Parameter | Type | Default | Rules |
+|---|---|---|---|
+| `from` | integer ms | `now − 24 h` | Include episodes that **overlap** the range (started before `to`, ended after `from`, or still open) |
+| `to` | integer ms | `now` | |
+| `metric` | string | all | One of the six ids; unknown → `400 invalid_parameter` |
+| `rule` | string | all | `static_threshold` \| `zscore` |
+| `status` | string | `all` | `all` \| `open` \| `closed` |
+| `limit` | integer | 100 | 1–1000; values above 1000 are clamped, not rejected |
+
+```json
+{
+  "from_ms": 1792282813000,
+  "to_ms": 1792286413000,
+  "count": 2,
+  "open_count": 1,
+  "events": [ { "id": 41, "rule": "static_threshold", "metric": "cpu", "…": "…" } ]
+}
+```
+
+- Ordered by `started_at_ms` **descending** (newest incident first).
+- `count` is the number returned; `open_count` is the number of open episodes in the result (the banner uses
+  it to avoid parsing every event).
+- No `detail` in list items (payload discipline).
+
+### 4.6 `GET /api/v1/events/{id}`
+
+One episode including `detail` (the JSON from `ANOMALY_DETECTION.md` §8, parsed into an object, not a string).
+
+| Status | Body |
+|---|---|
+| 200 | `Event` + `"detail": { … }` (or `null` if the row predates the detail field) |
+| 404 | `not_found` |
+
+```json
+{
+  "id": 41, "rule": "zscore", "metric": "net_recv", "severity": "warning",
+  "started_at_ms": 1792286701000, "started_iso": "2026-10-25T09:25:01.000Z",
+  "ended_at_ms": null, "ended_iso": null, "duration_ms": null,
+  "peak_value": 4194304.0, "threshold_value": 2211840.0, "sample_count": 17,
+  "is_open": true, "end_reason": null,
+  "detail": {
+    "rule": "zscore", "metric": "net_recv",
+    "params": { "k": 3.0, "window": 300, "min_samples": 60, "min_value": 2097152 },
+    "trigger": { "value": 4194304.0, "mean": 412876.8, "stddev": 620000.0, "z": 6.1, "samples_in_window": 300 }
+  }
+}
+```
+
+### 4.7 `GET /api/v1/summary`
+
+Aggregate statistics for a window, used by the report and by the dashboard's "session facts" strip (FR-09
+supporting read; NFR-04).
+
+| Parameter | Type | Default | Rules |
+|---|---|---|---|
+| `window` | string | `1h` | `5m` \| `15m` \| `1h` \| `6h` \| `24h` — matches the dashboard's selectable windows exactly |
+| `from` / `to` | integer ms | — | Optional alternative to `window`; if given, both are required and `window` is ignored |
+
+```json
+{
+  "from_ms": 1792282813000,
+  "to_ms": 1792286413000,
+  "sample_count": 720,
+  "gap_count": 0,
+  "open_events": 1,
+  "metrics": {
+    "cpu":     { "min": 3.1,  "avg": 42.7, "max": 98.2, "p95": 91.4, "unit": "percent", "samples": 720 },
+    "memory":  { "min": 44.0, "avg": 57.1, "max": 88.9, "p95": 71.2, "unit": "percent", "samples": 720 },
+    "disk_read":  { "min": 0.0, "avg": 210133.0, "max": 9200000.0, "p95": 4100000.0, "unit": "bytes_per_second", "samples": 720 },
+    "disk_write": { "min": 0.0, "avg": 1048576.0, "max": 21000000.0, "p95": 12000000.0, "unit": "bytes_per_second", "samples": 720 },
+    "net_sent":   { "min": 0.0, "avg": 90000.0, "max": 5200000.0, "p95": 1200000.0, "unit": "bytes_per_second", "samples": 720 },
+    "net_recv":   { "min": 0.0, "avg": 240000.0, "max": 8100000.0, "p95": 2200000.0, "unit": "bytes_per_second", "samples": 720 }
+  }
+}
+```
+
+- `avg` is the arithmetic mean of non-`null` values; `p95` is the nearest-rank 95th percentile
+  (`DATABASE_DESIGN.md` §6.4).
+- `samples` is the count of non-`null` values used for that metric; `0` with `null` aggregates when a metric
+  was never collected in the window.
+- `gap_count` counts rows with `is_gap = 1` in the window — evidence for "how much of the window is
+  trustworthy".
+- `unit` is informational so a client can format without knowing the metric id.
+
+### 4.8 Static dashboard assets
+
+| Path | Serves | Caching |
+|---|---|---|
+| `/` | `index.html` | `Cache-Control: no-cache` (so a redeploy is picked up) |
+| `/static/app.js`, `/static/styles.css` | UI code | `no-cache` (small files, must not go stale during development) |
+| `/static/vendor/chart.umd.min.js` | Pinned Chart.js 4 | `Cache-Control: public, max-age=86400` |
+| `/docs`, `/openapi.json` | Interactive/contract docs | `no-cache` |
+
+Unknown paths → the `Error` envelope with `404 not_found`, not an HTML error page, for `/api/*`; a plain 404
+is acceptable for non-API paths.
+
+---
+
+## 5. Behaviour that clients may rely on
+
+| ID | Guarantee |
+|---|---|
+| API-01 | Every JSON response is UTF-8 and snake_case; unknown fields are absent, never `undefined`-like |
+| API-02 | All value fields are present in every `Sample`/`SeriesPoint`, with `null` for missing measurements — a client never needs `if ("cpu_percent" in obj)` |
+| API-03 | `ts_ms` is strictly increasing within a series; the client may binary-search or append |
+| API-04 | A `null` value is never `0`; rendering code must show "unavailable"/a gap |
+| API-05 | No endpoint returns more than `max_points` (1200) series points or 1000 events |
+| API-06 | `bucket_applied_ms >= interval_ms`, so a point is never narrower than the resolution of newly written rows. A bucket may still contain a single coarser row written under an older configuration; it is reported with `sample_count = 1`, never interpolated |
+| API-07 | Errors always use the §3.4 envelope, including framework validation failures |
+| API-08 | Response time for a 1-hour window (720 rows at the 5 s default, 3600 at 1 s) is ≤ 150 ms p95 on the reference machine (NFR-04); this is a target verified by T-PERF-02, not a promise for arbitrary machines |
+| API-09 | The live endpoints (`latest`, `open events`, `health`) read committed data only; a sample becomes visible at most one interval + flush delay after measurement (NFR-03) |
+
+---
+
+## 6. Examples
+
+```bash
+# health and availability
+curl -s http://127.0.0.1:8000/api/v1/health | python -m json.tool
+
+# newest sample
+curl -s http://127.0.0.1:8000/api/v1/samples/latest
+
+# last 15 minutes, server-chosen bucket
+curl -s "http://127.0.0.1:8000/api/v1/samples?to=$(date +%s%3N)&from=$(( $(date +%s%3N) - 900000 ))"
+
+# last hour, 5-second buckets
+curl -s "http://127.0.0.1:8000/api/v1/samples?from=1792286113000&to=1792289713000&bucket=5000"
+
+# open anomalies only
+curl -s "http://127.0.0.1:8000/api/v1/events?status=open"
+
+# summary for the report
+curl -s "http://127.0.0.1:8000/api/v1/summary?window=1h"
+```
+
+Windows note: `date +%s%3N` works in Git Bash, which is the documented shell for this project
+(`DEPLOYMENT.md`). PowerShell users can compute epoch ms themselves; the API never requires a particular
+shell.
+
+---
+
+## 7. Deliberate omissions and their reasons
+
+| Omitted | Reason |
+|---|---|
+| `POST`/`PATCH` endpoints | History is append-only; pausing the collector (OE-06) is optional and would add mutable runtime state to a read-only contract |
+| Per-metric endpoints (`/samples/cpu`) | The charts need all four panels on one timeline; one response is one query |
+| WebSocket/SSE | Polling is sufficient at a 1 s display granularity and is stateless (`TECH_STACK.md` §6.3) |
+| Cursor pagination | A bounded `limit` with a time range covers every real query; events are rare |
+| CSV/JSON export endpoint | OE-02 (Phase 6, not in v1); the API should not stream large files for a course demo, and a SQL/CSV workaround is documented in `DATABASE_DESIGN.md` §9.3 |
+| Auth tokens | Localhost, single user; documented limitation |
+| Per-process endpoints | OE-01, off by default; no process data is collected in v1 |
+| Write endpoints for thresholds | Thresholds are configuration, not runtime state; changing them mid-run would make episodes incomparable |
+
+---
+
+## 8. Versioning and change policy
+
+- The path version (`v1`) changes only for breaking changes: removing/renaming a field, changing a unit,
+  changing a status code's meaning.
+- Adding a field, an endpoint, or a new enum value is additive and does not bump the path.
+- Every behavior change in this document requires: an update here → an update in
+  `DASHBOARD_SPECIFICATION.md` if it affects rendering → a `CHANGELOG.md` entry → the contract test updated.
+- The generated OpenAPI document is the arbiter of the implemented contract; if it disagrees with this file,
+  the file is corrected in the same change (not in a "later cleanup").

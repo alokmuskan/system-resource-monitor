@@ -1,0 +1,69 @@
+# resmon configuration template.
+#
+# Copy to config.toml:   cp config.example.toml config.toml
+# Precedence (normative, PROJECT_SPECIFICATION.md §6): CLI flag > env var > config.toml > default.
+# Environment overrides: RESMON_DB_PATH, RESMON_HOST, RESMON_PORT, RESMON_LOG_LEVEL.
+#
+# Every key below is a P-* parameter from PROJECT_SPECIFICATION.md §6 with its exact default.
+# Guard constants C-01 (rate ceiling), C-02 (z-score sigma floor) and C-03 (disk-space stride)
+# are deliberately NOT configurable: a typo must not be able to reach the arithmetic (§6.1).
+
+[collector]
+interval_ms = 5000            # P-01 default 5 s (D-026); allowed 500..10000; 1000 for demos
+gap_factor = 3                # P-11: dt > factor x interval => gap
+disk_space_path = ""          # P-31: empty = volume containing the database
+
+[storage]
+path = "data/resmon.db"       # P-02
+prune_interval_s = 3600       # P-09
+
+[storage.retention_days]
+samples = 7                   # P-06
+events = 90                   # P-07
+runs = 90                     # P-08
+
+[api]
+host = "127.0.0.1"            # P-03
+port = 8000                   # P-03
+ui_refresh_ms = 5000          # P-04; effective poll rate = max(this, interval_ms)
+max_points = 1200             # P-10
+docs_enabled = true           # /docs and /openapi.json
+expose_processes = false      # reserved for OE-01; no effect in v1
+
+[anomaly]
+trigger_samples = 3           # P-18
+clear_samples = 5             # P-19
+clear_margin_pct = 5.0        # P-20
+clear_margin_ratio = 0.2      # P-21
+
+[anomaly.cpu]
+threshold_pct = 85.0          # P-12
+
+[anomaly.memory]
+threshold_pct = 90.0          # P-13
+
+[anomaly.disk]
+read_threshold_bps = 20971520    # P-14, 20 MiB/s
+write_threshold_bps = 20971520   # P-15
+
+[anomaly.network]
+sent_threshold_bps = 5242880     # P-16, 5 MiB/s
+recv_threshold_bps = 5242880     # P-17
+
+[anomaly.zscore]
+window = 300                  # P-22
+k = 3.0                       # P-23
+min_samples = 60              # P-24
+# P-25 warmup is implied: 60 samples to evaluate, 300 for a full baseline.
+
+[anomaly.zscore.min_value]     # P-32 meaningful-value floors
+cpu = 25.0                     # percent
+memory = 70.0                  # percent
+disk_read = 5242880            # bytes/s (5 MiB/s)
+disk_write = 5242880
+net_sent = 2097152             # bytes/s (2 MiB/s)
+net_recv = 2097152
+
+[logging]
+path = "logs/resmon.log"      # P-30
+level = "INFO"
