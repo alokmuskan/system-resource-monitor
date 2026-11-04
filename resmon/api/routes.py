@@ -1,0 +1,402 @@
+"""The seven JSON endpoints of API_SPECIFICATION.md §4.
+
+Every handler opens its own **read-only** connection (DATABASE_DESIGN.md §4) and closes it in the
+same request, so the API can never modify history. Errors are raised as :class:`ApiError` and
+rendered by ``app.py`` into the single error envelope.
+"""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+import time
+from collections.abc import Iterator
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, Query, Request
+from fastapi.responses import StreamingResponse
+
+from resmon import export
+from resmon.anomaly.detector import static_limits
+from resmon.collector.runner import CollectorStatus
+from resmon.config import Config
+from resmon.storage import repository
+from resmon.storage.db import SCHEMA_VERSION, StorageUnavailable, connect_readonly
+
+router = APIRouter(prefix="/api/v1", tags=["resmon"])
+
+WINDOWS_MS: dict[str, int] = {
+    "5m": 5 * 60_000,
+    "15m": 15 * 60_000,
+    "1h": 3_600_000,
+    "6h": 6 * 3_600_000,
+    "24h": 24 * 3_600_000,
+}
+FUTURE_TOLERANCE_MS = 60_000
+MAX_EVENTS = 1000
+
+
+class ApiError(Exception):
+    def __init__(self, status: int, code: str, message: str, details: Any = None) -> None:
+        super().__init__(message)
+        self.status = status
+        self.code = code
+        self.message = message
+        self.details = details
+
+
+def _now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def _config(request: Request) -> Config:
+    return request.app.state.config
+
+
+def get_con(request: Request) -> Iterator[sqlite3.Connection]:
+    try:
+        con = connect_readonly(_config(request).storage.path)
+    except StorageUnavailable as exc:
+        raise ApiError(503, "storage_unavailable", str(exc)) from exc
+    try:
+        yield con
+    except sqlite3.Error as exc:
+        raise ApiError(503, "storage_unavailable", f"database error: {exc}") from exc
+    finally:
+        con.close()
+
+
+ReadConnection = Annotated[sqlite3.Connection, Depends(get_con)]
+
+
+def _range(from_ms: int | None, to_ms: int | None, default_span_ms: int) -> tuple[int, int]:
+    now = _now_ms()
+    to_v = now if to_ms is None else min(to_ms, now + FUTURE_TOLERANCE_MS)
+    from_v = to_v - default_span_ms if from_ms is None else from_ms
+    if from_v >= to_v:
+        raise ApiError(400, "invalid_range", "from must be less than to",
+                       {"from": from_v, "to": to_v})
+    return from_v, to_v
+
+
+# --------------------------------------------------------------------------------------
+# 1. GET /api/v1/health
+# --------------------------------------------------------------------------------------
+
+
+@router.get("/health")
+def api_health(request: Request) -> dict[str, Any]:
+    """Liveness and degradation report (FR-20). Always 200; ``status`` carries the verdict."""
+    config = _config(request)
+    status: CollectorStatus = request.app.state.collector
+    db_path = config.storage.path
+    warnings: list[str] = []
+
+    latest: dict[str, Any] | None = None
+    counts: dict[str, Any] = {}
+    storage_ok = True
+    try:
+        con = connect_readonly(db_path)
+        try:
+            latest = repository.latest_sample(con)
+            counts = repository.table_counts(con)
+        finally:
+            con.close()
+    except (StorageUnavailable, sqlite3.Error) as exc:
+        storage_ok = False
+        warnings.append(f"storage: {exc}")
+
+    writable = storage_ok and os.access(db_path, os.W_OK)
+    now = _now_ms()
+    last_ts = status.last_sample_ts_ms or (latest["ts_ms"] if latest else None)
+    age = None if last_ts is None else max(0, now - last_ts)
+    interval = config.collector.interval_ms
+
+    if not status.expected:
+        state = "stopped"
+    elif status.state == "failed":
+        state = "stopped"
+        warnings.append(f"collector failed: {status.last_error}")
+    elif age is not None and age > max(3 * interval, 5000):
+        state = "stalled"
+    else:
+        state = "running"
+
+    availability = dict(latest["availability"]) if latest else {}
+    for group, value in availability.items():
+        if value != "ok":
+            warnings.append(f"{group.replace('_', ' ')}: {value}")
+
+    if (not writable or status.write_errors > 0 or "error" in availability.values()
+            or status.state == "failed"):
+        verdict = "degraded"
+    elif state == "stalled":
+        verdict = "stalled"
+    else:
+        verdict = "ok"
+
+    size = os.path.getsize(db_path) if os.path.exists(db_path) else 0
+    wal = db_path + "-wal"
+    limits = static_limits(config.anomaly)
+    return {
+        "status": verdict,
+        "app_version": request.app.version,
+        "uptime_s": round(time.monotonic() - request.app.state.started_monotonic, 1),
+        "collector": {
+            "state": state,
+            "run_id": status.run_id if status.expected else None,
+            "interval_ms": interval,
+            "last_sample_ts_ms": last_ts,
+            "last_sample_age_ms": age,
+            "samples_written": status.samples_written,
+            "samples_skipped": status.samples_skipped,
+            "write_errors": status.write_errors,
+            "metric_errors": status.metric_errors,
+            "overhead": status.overhead or None,
+        },
+        "storage": {
+            "schema_version": SCHEMA_VERSION if storage_ok else None,
+            "writable": writable,
+            "size_bytes": size,
+            "wal_bytes": os.path.getsize(wal) if os.path.exists(wal) else 0,
+            "sample_rows": counts.get("samples"),
+            "oldest_sample_ts_ms": counts.get("oldest_ts_ms"),
+            "last_prune_ts_ms": status.last_prune_ts_ms,
+        },
+        "metrics_available": availability,
+        "thresholds": {
+            "cpu_percent": limits["cpu"],
+            "memory_percent": limits["memory"],
+            "disk_read_bps": limits["disk_read"],
+            "disk_write_bps": limits["disk_write"],
+            "net_sent_bps": limits["net_sent"],
+            "net_recv_bps": limits["net_recv"],
+        },
+        "events": {"total": counts.get("events"), "open": counts.get("open_events")},
+        "warnings": warnings,
+    }
+
+
+# --------------------------------------------------------------------------------------
+# 2. GET /api/v1/system
+# --------------------------------------------------------------------------------------
+
+
+@router.get("/system")
+def api_system(request: Request) -> dict[str, Any]:
+    """Static host facts captured once at startup (§4.2)."""
+    return request.app.state.system
+
+
+# --------------------------------------------------------------------------------------
+# 3. GET /api/v1/samples/latest
+# --------------------------------------------------------------------------------------
+
+
+@router.get("/samples/latest")
+def api_samples_latest(con: ReadConnection) -> dict[str, Any]:
+    """The newest stored sample (FR-08). 404 until the first sample exists."""
+    latest = repository.latest_sample(con)
+    if latest is None:
+        raise ApiError(404, "not_found", "no samples recorded yet")
+    return latest
+
+
+# --------------------------------------------------------------------------------------
+# 4. GET /api/v1/samples
+# --------------------------------------------------------------------------------------
+
+
+@router.get("/samples")
+def api_samples(
+    request: Request,
+    con: ReadConnection,
+    from_ms: int | None = Query(default=None, alias="from", ge=0),
+    to_ms: int | None = Query(default=None, alias="to", ge=0),
+    bucket: int | None = Query(default=None, ge=1),
+) -> dict[str, Any]:
+    """Historical series, bucketed so that it never exceeds ``max_points`` (FR-09, P-10)."""
+    config = _config(request)
+    from_v, to_v = _range(from_ms, to_ms, WINDOWS_MS["5m"])
+    interval = config.collector.interval_ms
+    max_points = config.api.max_points
+    bucket_ms = repository.choose_bucket_ms(
+        from_v, to_v, interval_ms=interval, max_points=max_points, requested=bucket)
+    points = repository.series(con, from_ms=from_v, to_ms=to_v, bucket_ms=bucket_ms)
+    if len(points) > max_points:  # boundary alignment can add one partial bucket
+        points = points[-max_points:]
+    oldest = repository.oldest_sample_ts(con)
+    retention_cutoff = _now_ms() - config.storage.retention_days.samples * repository.DAY_MS
+    return {
+        "from_ms": from_v,
+        "to_ms": to_v,
+        "requested_bucket_ms": bucket or 0,
+        "bucket_applied_ms": bucket_ms,
+        "max_points": max_points,
+        "point_count": len(points),
+        "retention_limited": bool(
+            config.storage.retention_days.samples > 0 and from_v < retention_cutoff
+            and oldest is not None and oldest > from_v
+        ),
+        "oldest_sample_ts_ms": oldest,
+        "interval_ms": interval,
+        "points": points,
+    }
+
+
+# --------------------------------------------------------------------------------------
+# 5. GET /api/v1/events
+# --------------------------------------------------------------------------------------
+
+
+@router.get("/events")
+def api_events(
+    con: ReadConnection,
+    from_ms: int | None = Query(default=None, alias="from", ge=0),
+    to_ms: int | None = Query(default=None, alias="to", ge=0),
+    metric: str | None = Query(default=None),
+    rule: str | None = Query(default=None),
+    status: str = Query(default="all"),
+    limit: int = Query(default=100, ge=1),
+) -> dict[str, Any]:
+    """Anomaly episodes overlapping the range, newest first (FR-12)."""
+    if metric is not None and metric not in repository.METRICS:
+        raise ApiError(400, "invalid_parameter", f"unknown metric {metric!r}",
+                       {"allowed": list(repository.METRICS)})
+    if rule is not None and rule not in repository.RULES:
+        raise ApiError(400, "invalid_parameter", f"unknown rule {rule!r}",
+                       {"allowed": list(repository.RULES)})
+    if status not in ("all", "open", "closed"):
+        raise ApiError(400, "invalid_parameter", f"unknown status {status!r}",
+                       {"allowed": ["all", "open", "closed"]})
+    from_v, to_v = _range(from_ms, to_ms, WINDOWS_MS["24h"])
+    events = repository.list_events(con, from_ms=from_v, to_ms=to_v, metric=metric, rule=rule,
+                                    status=status, limit=min(limit, MAX_EVENTS))
+    return {
+        "from_ms": from_v,
+        "to_ms": to_v,
+        "count": len(events),
+        "open_count": sum(1 for e in events if e["is_open"]),
+        "events": events,
+    }
+
+
+# --------------------------------------------------------------------------------------
+# 6. GET /api/v1/events/{id}
+# --------------------------------------------------------------------------------------
+
+
+@router.get("/events/{event_id}")
+def api_event(event_id: int, con: ReadConnection) -> dict[str, Any]:
+    """One episode including its ``detail`` JSON (FR-13)."""
+    event = repository.get_event(con, event_id)
+    if event is None:
+        raise ApiError(404, "not_found", f"event {event_id} not found")
+    return event
+
+
+# --------------------------------------------------------------------------------------
+# 7. GET /api/v1/summary
+# --------------------------------------------------------------------------------------
+
+
+@router.get("/summary")
+def api_summary(
+    con: ReadConnection,
+    window: str = Query(default="1h"),
+    from_ms: int | None = Query(default=None, alias="from", ge=0),
+    to_ms: int | None = Query(default=None, alias="to", ge=0),
+) -> dict[str, Any]:
+    """Min/avg/max/p95 per metric over a window (report numbers)."""
+    if (from_ms is None) != (to_ms is None):
+        raise ApiError(400, "invalid_parameter", "from and to must be given together")
+    if from_ms is None:
+        if window not in WINDOWS_MS:
+            raise ApiError(400, "invalid_parameter", f"unknown window {window!r}",
+                           {"allowed": list(WINDOWS_MS)})
+        from_v, to_v = _range(None, None, WINDOWS_MS[window])
+    else:
+        from_v, to_v = _range(from_ms, to_ms, WINDOWS_MS["1h"])
+    return repository.summary(con, from_ms=from_v, to_ms=to_v)
+
+
+# --------------------------------------------------------------------------------------
+# 8. GET /api/v1/processes  (OE-01, opt-in)
+# --------------------------------------------------------------------------------------
+
+
+@router.get("/processes")
+def api_processes(request: Request) -> dict[str, Any]:
+    """Top processes by CPU and by RSS from the cached snapshot; never scans per request.
+
+    Disabled unless the server was started with ``--processes`` / ``api.expose_processes``,
+    because process names are visible to anyone who can reach the API (SYSTEM_ARCHITECTURE §9).
+    """
+    monitor = request.app.state.processes
+    if monitor is None:
+        raise ApiError(404, "not_found", "process data is disabled; start with --processes "
+                                         "or set api.expose_processes = true")
+    snapshot = monitor.latest
+    if snapshot is None:
+        raise ApiError(503, "not_ready", "first process scan still running")
+    return {**snapshot, "age_ms": max(0, _now_ms() - snapshot["ts_ms"]),
+            "refresh_ms": int(monitor.refresh_s * 1000)}
+
+
+# --------------------------------------------------------------------------------------
+# 9. GET /api/v1/export  (OE-02)
+# --------------------------------------------------------------------------------------
+
+
+@router.get("/export")
+def api_export(
+    request: Request,
+    from_ms: int | None = Query(default=None, alias="from", ge=0),
+    to_ms: int | None = Query(default=None, alias="to", ge=0),
+    fmt: str = Query(default="csv", alias="format"),
+    layout: str = Query(default="long"),
+    dataset: str = Query(default="samples"),
+) -> StreamingResponse:
+    """Download a bounded range as CSV or JSON (D-029). ``from`` and ``to`` are required."""
+    try:
+        export.validate(from_ms, to_ms, fmt=fmt, layout=layout, dataset=dataset)
+    except export.ExportError as exc:
+        raise ApiError(400, "invalid_range" if "range" in str(exc) or "from" in str(exc)
+                       else "invalid_parameter", str(exc)) from exc
+    assert from_ms is not None and to_ms is not None
+    db_path = _config(request).storage.path
+    try:
+        connect_readonly(db_path).close()  # fail fast with 503 before streaming starts
+    except StorageUnavailable as exc:
+        raise ApiError(503, "storage_unavailable", str(exc)) from exc
+
+    def body() -> Iterator[str]:
+        # The response outlives this handler, so the generator owns its own connection.
+        con = connect_readonly(db_path)
+        try:
+            yield from export.stream(con, from_ms=from_ms, to_ms=to_ms, fmt=fmt,
+                                     layout=layout, dataset=dataset)
+        finally:
+            con.close()
+
+    name = export.filename(from_ms, to_ms, fmt=fmt, dataset=dataset)
+    media = "text/csv; charset=utf-8" if fmt == "csv" else "application/json"
+    return StreamingResponse(body(), media_type=media,
+                             headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+# --------------------------------------------------------------------------------------
+# 10. GET /api/v1/cores  (per-core CPU heatmap)
+# --------------------------------------------------------------------------------------
+
+
+@router.get("/cores")
+def api_cores(
+    con: ReadConnection,
+    from_ms: int | None = Query(default=None, alias="from", ge=0),
+    to_ms: int | None = Query(default=None, alias="to", ge=0),
+    columns: int = Query(default=120, ge=10, le=400),
+) -> dict[str, Any]:
+    """Per-logical-core CPU % as a ``cores x columns`` matrix of bucket averages."""
+    from_v, to_v = _range(from_ms, to_ms, WINDOWS_MS["5m"])
+    return repository.core_heatmap(con, from_ms=from_v, to_ms=to_v, columns=columns)

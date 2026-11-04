@@ -1,0 +1,269 @@
+# Changelog
+
+All notable changes to this project are documented here. Format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/).
+
+Two things are tracked: the **application** and the **documentation set**. Documentation-only releases are
+labelled explicitly, because a version number that implies working software when none exists would be misleading.
+
+---
+
+## [Unreleased]
+
+Nothing yet.
+
+---
+
+## [1.0.0] — 2026-11-04
+
+**First working release.** All seven phases complete; every acceptance criterion has recorded evidence
+(`docs/TESTING_PLAN.md` §6, `docs/evidence/measurements.md`). Threshold calibration on the demo machine
+(D-014) is the one remaining owner step.
+
+### Added — v1.0 features beyond Phase 6 (D-032)
+
+- **Kernel activity metrics** (D-031): context switches/s, interrupts/s, soft interrupts/s, system calls/s and
+  process count per sample; values a platform does not provide are `NULL`, not 0. Dashboard chart + CPU tile.
+- **Per-core CPU heatmap**: one row per logical CPU over the window (`GET /api/v1/cores`), stored as one byte per
+  core; shows core parking / SMT preference and single-thread hot spots.
+- **`resmon calibrate`**: suggests thresholds from recorded normal use and replays that history through the real
+  detector to show episodes raised by current vs. suggested limits; `--write` never overwrites a config.
+- **Dashboard**: threshold reference lines on every chart; light / dark / auto theme toggle; opt-in browser
+  notifications for newly opened anomalies (local Notification API, nothing leaves the machine); printable
+  report layout ("⎙ Report" → print / save as PDF); host uptime in the header.
+- `generate_load.py net` with `--via testnet` (UDP to RFC 5737 TEST-NET-1) because Windows does not count loopback.
+- **Phase 7 tooling**: `scripts/measure.py` records every NFR as a measured number; `docs/DEMO.md` is a
+  5-minute demo script a stranger can follow.
+
+### Changed
+
+- Schema version 3: kernel-activity columns added with `ALTER TABLE`; earlier rows keep `NULL`.
+- Per-core CPU storage changed from JSON text to one byte per core after measurement showed JSON pushed the
+  1 s, 7-day database to 159 MiB (budget 150); now 126 MiB.
+- A restart after downtime longer than the gap threshold writes a gap row (AC-07, D-034).
+- Network captions no longer claim loopback is included (it is not on Windows 11, D-033).
+
+### Fixed
+
+- L-04 in the specification claimed (as "verified") that Windows counts loopback traffic; measured false and
+  corrected in six documents and the dashboard.
+- Tests leaked SQLite connections (ResourceWarnings); an autouse fixture now closes them.
+
+### Measured (excerpt — full table in `docs/evidence/measurements.md`)
+
+- Collector CPU 0.18 % of one core at 5 s (budget 1 %); whole app while polled 0.62 % (budget 2 %).
+- API `/samples` 1-hour window p95 84 ms (budget 150 ms); first sample 5.86 s at 5 s (budget 6 s).
+- Disk-write accuracy +0.6 %, network-sent accuracy +0.3 % (budget ±10 %).
+- Hard kill: integrity ok, no committed row lost, run repaired, gap row after restart.
+
+---
+
+## [0.2.0] — 2026-11-04 (development snapshot, not tagged)
+
+Phases 1–6 implemented and tested (Phase 6 = the two items D-027/D-029 allow: OE-01 and OE-02).
+
+### Added — OE-01 top processes (Phase 6)
+
+- Opt-in (`--processes` / `api.expose_processes`) process monitor: top 5 by CPU and by RSS every 2 s on its own
+  thread, `GET /api/v1/processes`, and a dashboard panel. Name, PID, CPU, RSS only; no command lines or users.
+- **Event attribution:** when a CPU or memory episode opens, the top 5 processes are stored in
+  `detail.attribution` and shown in the event detail and the events CSV ("which program caused it").
+- Windows backend reads the whole process table with one `NtQuerySystemInformation` call. Measured on the
+  development machine (375 processes): psutil's per-process path cost ~1.5 s CPU per scan (protected processes
+  fall back to a full-table query each), the bulk call ~15 ms. Validated against psutil for 373 processes.
+
+### Added — OE-02 export (Phase 6)
+
+- `resmon db export` (`--from/--to/--last`, `--format csv|json`, `--layout long|wide`,
+  `--dataset samples|events`, `-o`) and `GET /api/v1/export`, with "Download this window" links on the
+  dashboard. Ranges are required and bounded (31 days); `null` is an empty field; rows are streamed.
+
+### Added — licence
+
+- `LICENSE` (MIT, Copyright (c) 2026 Alok Raj and Ansh Shukla).
+
+### Fixed — tests
+
+- Config tests leaked `RESMON_*` environment variables into later tests; they now use `monkeypatch`.
+
+### Added
+
+- **Anomaly detection wired into the collector** (Phase 3): per-(rule, metric) state machine for the static
+  threshold and rolling z-score rules, with P-18 trigger / P-19 clear hysteresis, severity escalation, gap and
+  shutdown handling, z-score seeding from history, and episodes persisted to `anomaly_events` with `detail` JSON.
+  Verified: a 25 s all-core CPU overload produced exactly one critical static episode.
+- **API per `API_SPECIFICATION.md`** (Phase 4): read-only connections, the single error envelope, real host facts on
+  `/system`, live collector counters on `/health`, SQL-bucketed `/samples` (≤ 1200 points), filtered `/events`,
+  `/events/{id}` with `detail`, and `/summary` (min/avg/max/p95) for all six metrics.
+- **Dashboard** (Phase 5): real time-series charts with gap breaks and anomaly bands, KPI tiles, banner, events
+  table with drill-down detail, window statistics, status bar, backoff on disconnect. Chart.js 4.4.7 is vendored
+  under `static/vendor/` so the page works offline.
+- CLI: `collect`, `serve`, `db init|stats|check|prune [--dry-run] [--vacuum]`, global `--db`; `run`/`serve` accept
+  `--host/--port`.
+- `scripts/generate_load.py` for demonstrating CPU, memory, and disk anomalies.
+- Tests for the detector, storage, collector thread, API contract, CLI, processes, and export (137 tests;
+  150 in 1.0.0).
+
+### Changed
+
+- **Schema version 2** (DATABASE_DESIGN.md §3 tables `anomaly_events` and `collector_runs`, plus the
+  `samples.availability_text` JSON column used by the live endpoint). Opening a prototype (v1) database drops its
+  `runs`/`episodes` tables, which never held usable data, and keeps `samples`.
+- The server binds `api.host` (default `127.0.0.1`) instead of `0.0.0.0`.
+- Root-level copies of the documentation were removed; `docs/` is the single copy.
+
+### Fixed
+
+- Dashboard charts drew a synthetic min→max line instead of the measured samples; the window selector sent a
+  parameter the API ignored, so every window showed the same data.
+- Runs were never closed and were recorded with placeholder metadata; `/health` always reported `degraded`.
+- `runner.py` / `repository.py` referenced names that were never imported (`Path`, `sqlite3`, `log`, `Any`).
+- The overhead meter measured an empty block; it now measures the collector thread's CPU time per cycle.
+- `probe`/`db stats` printed every byte value in raw bytes instead of binary units.
+- Per-request read connections failed intermittently under FastAPI's threadpool.
+- Removed stray one-off scripts and backup modules (`gen_db*.py`, `fix_db.py`, `db_fixed.py`, …).
+
+---
+
+## [0.1.0] — 2026-10-25
+
+**Documentation release. No application code exists in this version.**
+
+### Added
+
+- `PROJECT_SPECIFICATION.md` — problem statement, objectives, scope (in/out), target OS matrix, 21 functional and
+  13 non-functional requirements, 9 optional enhancements, 32 numbered defaults (P-01…P-32), 3 guard constants
+  (C-01…C-03), unit/timestamp/data conventions, retention rules, 12 acceptance criteria, 19 edge cases, 10 risks,
+  6 open decisions (all since closed as D-025…D-030).
+- `TECH_STACK.md` — evaluated alternatives and selections for language, metrics source, storage, API, frontend,
+  transport, configuration, and testing, with rejected options and dependency policy.
+- `SYSTEM_ARCHITECTURE.md` — component responsibilities, package layout, concurrency model, collector loop
+  pseudocode, data-flow and startup/shutdown diagrams, failure-behavior matrix, performance budget, security
+  posture, extensibility points.
+- `RESOURCE_COLLECTION.md` — per-metric psutil call, formula, unit, precision, platform caveat, and 13 normative
+  collection rules (RC-01…RC-13), plus worked examples.
+- `DATABASE_DESIGN.md` — schema v1 DDL, indexes (including the partial unique index enforcing one open episode per
+  rule+metric), PRAGMA policy, write/read paths, auto-bucketing, retention SQL, size model, migrations, backup.
+- `DASHBOARD_SPECIFICATION.md` — layout, panels, four charts, anomaly banner and event list, polling schedule with
+  per-window refresh floors, explicit state matrix, formatting, accessibility, performance budget.
+- `ANOMALY_DETECTION.md` — definition of "abnormal", threshold and z-score rules, episode state machine,
+  severity rules, gap/warmup behavior, persisted detail format, calibration procedure, known limitations.
+- `API_SPECIFICATION.md` — seven endpoints with parameters, payloads, error envelope, client guarantees,
+  versioning policy, and the reason a separate API service is not needed.
+- `IMPLEMENTATION_PLAN.md` — eight phases with dependencies, deliverables, completion criteria, risks, milestone
+  sequence, and a documentation consistency checklist.
+- `TESTING_PLAN.md` — test strategy, fixtures, 96 numbered cases across unit/integration/API/UI/E2E/performance/
+  platform levels, manual procedures, coverage targets, acceptance traceability, and an empty results log.
+- `DEPLOYMENT.md` — install, full configuration reference, run modes, CLI reference, retention/backup/upgrade
+  operations, optional autostart and container notes, troubleshooting table, demo checklist.
+- `DECISIONS.md` — 21 decision records (D-001…D-021) covering stack, architecture, schema, detection, units, and
+  process, plus the open-decision register.
+- `README.md` — orientation, honest project status (no code), stack summary, target quickstart, documentation map,
+  defaults table, platform support, roadmap.
+- `CHANGELOG.md` — this file.
+
+### Decisions worth highlighting
+
+- **D-004** HTTP polling rather than WebSocket — stateless, resumable, and one code path for live and historical
+  data at a 1 s display granularity.
+- **D-008** One process (collector thread + Uvicorn) — with `collect`/`serve` split modes for debugging.
+- **D-009/D-010** One wide `samples` table and query-time bucketing with a 1200-point cap — no rollup tables, no
+  aggregation jobs.
+- **D-011/D-012** Deterministic threshold + z-score hybrid with asymmetric hysteresis — explainable and testable;
+  ML explicitly rejected.
+- **D-013** Bytes and epoch-ms UTC stored; percentages derived; `NULL` never rendered as `0`.
+- **D-019** Orphan episodes closed at startup with `shutdown_unknown` — no fabricated continuity across restarts.
+
+### Resolved during review
+
+- Threshold visibility for the UI → **D-016** (read-only `thresholds` in `/health`).
+- Disk-space warning colours → **D-017** (display-only, not anomaly rules).
+- Restart behavior for open episodes → **D-019** (close, do not continue).
+- Configuration mechanism → **D-007** (TOML, four env overrides, documented precedence).
+- Sample retention estimate corrected to ≈ 12 MB/day, storage bound set to 150 MB at 7 days (NFR-06), after
+  row-size arithmetic showed the earlier 10 MB/day figure was optimistic.
+
+### Revised during the documentation audit (2026-10-25)
+
+A full read of all 14 documents, re-checking every cross-reference, unit, default, and platform claim against the
+reference machine. No requirement, default, or schema was redesigned: the changes below are corrections, plus
+three additive clarifications (one `/system` field, the C-01…C-03 constants, edge case E-19). Each removes a
+contradiction or closes a gap that would otherwise have forced implementation guesses.
+
+- **Runtime defect:** the collector pseudocode in `SYSTEM_ARCHITECTURE.md` closed episodes with
+  `end_reason="collector_stop"`, a value the `anomaly_events` CHECK constraint rejects. Corrected to
+  `shutdown_unknown`, matching `ANOMALY_DETECTION.md` and FR-21.
+- **Missing repair SQL:** startup repair in `DATABASE_DESIGN.md` §5.4 covered runs but not episodes. Added, with a
+  `MAX(started_at_ms, …)` guard so an episode whose samples were pruned cannot violate
+  `ended_at_ms >= started_at_ms` and abort startup (new case T-DB-09).
+- **Unspecified constants:** the z-score σ floor and the 10 GiB/s rate ceiling were used normatively but appeared
+  in no parameter table, despite the rule that every value has an ID. Added as fixed guard constants
+  C-01…C-03 in `PROJECT_SPECIFICATION.md` §6.1 (with the disk-space sampling stride), explicitly not configurable.
+- **Wrong platform claim:** `RESOURCE_COLLECTION.md` asserted that `time.sleep` on Windows is quantised to
+  ~15.6 ms. Python 3.11+ uses high-resolution waitable timers: a 1 ms sleep overshoots by 0.61 ms median and
+  1.14 ms max here.
+- **Priming trap:** RC-07 explained priming but not that an immediate first read returns a second fabricated
+  `0.0` (also measured). The first tick must be one interval after priming; documented and added to Phase 1.
+- **Status precedence:** `/health` could report `degraded` and `stalled` for one failure. Precedence is now
+  specified (degraded → stalled → ok), `serve` mode skips the stall check, and the per-run counters and `run_id`
+  are defined as `0`/`null` there instead of being undefined (new case T-API-13).
+- **Lifecycle gaps:** E-09 promised that a second instance refuses to start but named no mechanism (now D-023); a
+  dead collector thread had detection but no defined outcome (documented: no auto-restart); the "first sample
+  before serving" guarantee had no timeout (now "wait up to 3 s").
+- **Dashboard states:** `resmon serve` yields `collector.state = stopped`, which the state matrix did not cover;
+  added and separated from the amber "stalled" alarm (new case T-UI-13).
+- **Identifier collision:** the dashboard used O-03 for z-score warmup while the specification uses O-03 for the
+  grading question. The warmup question is now D-022, and the claim that the UI shows "warming up (n/300)" is
+  removed because no API field could source it.
+- **Offline claim:** `/docs` loads Swagger UI from a CDN, contradicting an unqualified "no outbound traffic".
+  Documented as a development-only exception in `API_SPECIFICATION.md` §1 and `DEPLOYMENT.md` §7.
+- **Unit and field drift:** `detail.params.min_value_bps` was wrong for percent metrics (now `min_value`, in the
+  metric's own unit); `Gap_count` → `gap_count`; percent rounding is stated once and applied consistently, with
+  rates left unrounded so a 4 KiB/s trickle is not reported as `0`; `exit_reason` no longer advertises the
+  unwritable `killed` value; the read-only connection notes `uri=True`.
+- **Arithmetic and references:** companion-document count (twelve → thirteen), row-size breakdown in
+  `DATABASE_DESIGN.md` §8, `P-01…P-30` → `P-01…P-32`, a wrong section cross-reference in `TESTING_PLAN.md`, and
+  the case count (89 before the four added cases → 93).
+- **Decisions added:** D-022 (no warmup indicator), D-023 (second-instance detection), D-024 (clock-regression
+  clamp, with new edge case E-19), D-025 (macOS stays best-effort, closing O-05).
+
+### Decision resolutions (2026-10-25)
+
+O-01…O-06 were answered by the project owner and recorded as ADRs. The one behavioural change is the default
+sampling interval; every number derived from it was updated in the same pass.
+
+- **D-026 (O-02) — sampling default 1 s → 5 s, 1 s supported for demonstrations.** Propagated through P-01, P-04,
+  P-11, P-18/P-19, P-22/P-24/P-25, NFR-01/03/04/05/06, AC-01/03/07, the storage model (≈2.4 MB/day, 17 MB per
+  week, 40 MB bound; 1 s remains 12 MB/day, 85 MB, 150 MB bound), the API examples, the dashboard's refresh rule
+  (`max(selection, sampling interval, window floor)`), the architecture budget, and the test expectations
+  (T-COL-01/03, T-DB-04, T-ANOM-02, T-PERF-01, T-START-01, T-E2E-02).
+- **D-027 (O-01) — per-process attribution optional, CPU and RSS only,** Phase 6, no elevation, inaccessible or
+  terminated processes skipped; per-process disk/network stays a documented non-goal.
+- **D-028 (O-03) — verification scope:** all four static rules plus a CPU-only z-score, proved with deterministic
+  synthetic sequences (new case T-ANOM-12); a live natural anomaly is explicitly not required. Disk/network
+  thresholds are documented as *throughput* thresholds, not saturation or fault detectors.
+- **D-029 (O-04) — CSV export optional** (Phase 6), with bounded ranges, documented headers/units, consistent
+  `null` handling, and a requirement not to block collection (new gated case T-EXP-01).
+- **D-030 (O-06) — MIT License.** The `LICENSE` file is a Phase 0 deliverable because the copyright holder must be
+  supplied by the owner; no name was invented, and no legal review is claimed.
+- Consequences now stated explicitly rather than implied: the 5 s default sets a **15 s** detection timescale
+  (a shorter burst cannot become an episode), the gap threshold becomes 15 s (so a 5 s restart is *not* a gap),
+  and the z-score needs ~5 min before it can fire and ~25 min for a full baseline — which is why the calibration
+  run idles for 30 minutes.
+
+### Known limitations of this release
+
+- No code, no tests executed: every measurement in the documents is labelled as a target or an estimate.
+- Platform claims verified against psutil 7.2.2 on Windows 11 only; Linux and macOS behavior is documented from
+  psutil's contract and must be confirmed in Phase 1.
+- No open decision remains. D-014 (threshold values) stays `Pending` until the Phase 3 calibration is measured, and
+  `LICENSE` cannot be finalised until the owner supplies a copyright holder.
+
+---
+
+## Version numbering note
+
+`0.1.0` marks the documentation baseline. The application will start at `0.1.0` in Phase 1 as well (its version
+string lives in `resmon/__init__.py`), and `1.0.0` is reserved for the submission state in Phase 7, when all
+acceptance criteria have recorded evidence. Documentation revisions that do not change decisions bump only this
+file's entry, not the application version.
