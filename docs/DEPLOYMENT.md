@@ -115,7 +115,7 @@ port = 8000                   # P-03
 ui_refresh_ms = 5000          # P-04; effective poll rate = max(this, interval_ms)
 max_points = 1200             # P-10
 docs_enabled = true           # /docs and /openapi.json
-expose_processes = false      # reserved for OE-01; no effect in v1
+expose_processes = false      # OE-01: top processes + event attribution (or run with --processes). Names and PIDs only, never command lines
 
 [anomaly]
 trigger_samples = 3           # P-18
@@ -357,7 +357,7 @@ supervisor around a process that already manages its collector thread.
 | SQL | Parameterised only; no string-built queries |
 | Outbound traffic | None at runtime (NFR-10); the dashboard loads no external assets. The single exception is `/docs`, whose Swagger UI assets come from a CDN — it is a development aid, never part of the dashboard. Set `api.docs_enabled = false` for a strictly offline session, or use `/openapi.json` instead (`API_SPECIFICATION.md` §1) |
 | Privileges | None required; the tool never modifies system settings (RC-12) |
-| Process data | Not collected in v1 (`api.expose_processes = false`); if OE-01 lands, command lines would be visible to any local user, so it stays opt-in |
+| Process data | Opt-in (OE-01): `--processes` or `api.expose_processes = true`. Only process **name, PID, CPU and RSS** are collected; command lines, usernames and paths are never read, so the exposure is what Task Manager shows any local user |
 
 ---
 

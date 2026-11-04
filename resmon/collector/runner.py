@@ -1,9 +1,8 @@
-"""Sampling cadence and lifecycle (RESOURCE_COLLECTION.md §3, §5, §7; SYSTEM_ARCHITECTURE.md §4.1).
+"""Sampling cadence and the collector thread (RESOURCE_COLLECTION.md §3, §5, §7; SYSTEM_ARCHITECTURE.md §4.1).
 
-Phase 1 delivers the cadence core shared by ``resmon probe`` and — from Phase 2 — the
-``SamplingLoop`` thread, plus the overhead meter that makes NFR-01 measurable instead of
-asserted. The thread, the flush buffer and the ``collector_runs`` record are Phase 2
-deliverables and are deliberately not implemented here.
+``SamplingSession`` is the cadence core shared by ``resmon probe`` and the ``SamplingLoop`` thread:
+priming, absolute monotonic deadlines and the rate baseline exist in exactly one place.
+``SamplingLoop`` adds persistence, anomaly detection, retention and the run record.
 
 Deadlines are absolute and taken from the monotonic clock, so a slow tick does not shift the
 cadence (RESOURCE_COLLECTION.md §3): a tick that lands a full interval or more late is skipped,
@@ -12,12 +11,21 @@ never replayed as a burst.
 
 from __future__ import annotations
 
+import logging
+import platform as platform_module
+import socket
+import sqlite3
 import threading
 import time
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from typing import Any
 
+import psutil
+
+from resmon import __version__
+from resmon.anomaly.detector import Detector, Episode
 from resmon.collector.metrics import (
     Clock,
     PsutilSource,
@@ -26,9 +34,15 @@ from resmon.collector.metrics import (
     SystemClock,
     collect,
     prime_cpu,
+    resolve_sample_ts_ms,
 )
+from resmon.collector.processes import ProcessMonitor, attribution
 from resmon.collector.rates import derive
-from resmon.storage.db import close_run, connect, init_schema, insert_sample
+from resmon.config import Config
+from resmon.storage import repository
+from resmon.storage.db import connect
+
+log = logging.getLogger("resmon.collector")
 
 # C-03 (PROJECT_SPECIFICATION.md §6.1): occupancy is sampled every 30th tick and the last known
 # value is repeated in the rows between, so every stored row stays self-contained. Fixed, not a
@@ -182,102 +196,297 @@ class SamplingSession:
         return reading
 
 
+
+
+# --------------------------------------------------------------------------------------
+# Collector thread (Phase 2/3)
+# --------------------------------------------------------------------------------------
+
+
+@dataclass
+class CollectorStatus:
+    """Per-process counters read by ``/api/v1/health`` (API_SPECIFICATION.md §4.1).
+
+    Written only by the collector thread; readers see plain ints/strings, which are replaced
+    atomically under the GIL, so no lock is needed for a monitoring snapshot.
+    """
+
+    expected: bool = False
+    state: str = "stopped"  # starting | running | stopped | failed
+    run_id: int | None = None
+    interval_ms: int = 0
+    samples_written: int = 0
+    samples_skipped: int = 0
+    write_errors: int = 0
+    metric_errors: int = 0
+    last_sample_ts_ms: int | None = None
+    last_prune_ts_ms: int | None = None
+    last_error: str | None = None
+    overhead: dict[str, float | int | None] = field(default_factory=dict)
+
+
+class _InterruptibleClock:
+    """Delegates to a real clock but returns from ``wait_until`` as soon as ``stop`` is set."""
+
+    def __init__(self, clock: Clock, stop: threading.Event) -> None:
+        self._clock = clock
+        self._stop = stop
+
+    def monotonic_ns(self) -> int:
+        return self._clock.monotonic_ns()
+
+    def wall_ms(self) -> int:
+        return self._clock.wall_ms()
+
+    def wait_until(self, deadline_ns: int) -> None:
+        if not isinstance(self._clock, SystemClock):
+            self._clock.wait_until(deadline_ns)  # fake clocks advance instantly
+            return
+        remaining = (deadline_ns - self._clock.monotonic_ns()) / 1e9
+        if remaining > 0:
+            self._stop.wait(remaining)
+
+
+class DatabaseSink:
+    """Persists detector episodes through the repository (ANOMALY_DETECTION.md §7)."""
+
+    def __init__(self, con: sqlite3.Connection, processes: ProcessMonitor | None = None) -> None:
+        self.con = con
+        self.processes = processes
+
+    def opened(self, episode: Episode) -> None:
+        # OE-01: record which processes were the heaviest when the episode opened, so the
+        # event answers "which program?" and not only "which resource?".
+        if self.processes is not None:
+            top = attribution(self.processes.latest, episode.metric)
+            if top is not None:
+                episode.detail["attribution"] = top
+        try:
+            episode.event_id = self._insert(episode)
+        except sqlite3.IntegrityError as exc:
+            # uq_events_open: a stale open row exists for this (rule, metric); close and retry.
+            log.error("open episode conflict rule=%s metric=%s: %s",
+                      episode.rule, episode.metric, exc)
+            repository.repair_orphans(self.con)
+            episode.event_id = self._insert(episode)
+
+    def _insert(self, episode: Episode) -> int:
+        return repository.insert_event(
+            self.con,
+            rule=episode.rule,
+            metric=episode.metric,
+            severity=episode.severity,
+            started_at_ms=episode.started_at_ms,
+            peak_value=episode.peak_value,
+            threshold_value=episode.threshold_value,
+            sample_count=episode.sample_count,
+            detail=episode.detail,
+        )
+
+    def progressed(self, episode: Episode) -> None:
+        if episode.event_id is not None:
+            repository.update_event_progress(
+                self.con, episode.event_id, peak_value=episode.peak_value,
+                severity=episode.severity, sample_count=episode.sample_count,
+            )
+
+    def closed(self, episode: Episode) -> None:
+        if episode.event_id is None or episode.ended_at_ms is None:
+            return
+        repository.close_event(
+            self.con,
+            episode.event_id,
+            ended_at_ms=episode.ended_at_ms,
+            end_reason=episode.end_reason or "shutdown_unknown",
+            peak_value=episode.peak_value,
+            severity=episode.severity,
+            sample_count=episode.sample_count,
+            detail=episode.detail,
+        )
+
+
+def host_facts() -> dict[str, str]:
+    return {
+        "host": socket.gethostname(),
+        "platform": platform_module.platform(),
+        "python_version": platform_module.python_version(),
+        "psutil_version": psutil.__version__,
+        "app_version": __version__,
+    }
+
+
 class SamplingLoop(threading.Thread):
-    """Continuous collector thread (Phase 2).
+    """The collector thread: sample -> store -> detect, once per interval.
 
-    Runs in a background thread, collecting resource readings at the configured
-    interval and writing them to the SQLite database. Designed for use with the
-    ``resmon run`` command and Phase 2 dashboard.
-
-    Each iteration of the loop:
-      1. Calls ``SamplingSession.tick()`` to obtain one ``Reading``.
-      2. Writes the reading to the database via ``insert_sample``.
-      3. Logs overhead (NFR-01 measurement).
-      4. Sleeps until the next deadline; missed ticks are skipped, never replayed.
+    Owns the only write connection, created inside the thread (DATABASE_DESIGN.md §4), so the
+    ``sqlite3`` same-thread rule is never bypassed. ``stop()`` interrupts the wait immediately;
+    the thread then closes open episodes (``shutdown_unknown``) and its run (``signal``).
     """
 
     def __init__(
         self,
-        db_path: str | None = None,
-        interval_ms: int | None = None,
-        gap_factor: float | None = None,
-        disk_space_path: str | None = None,
-        source: PsutilSource | None = None,
+        config: Config,
+        *,
+        source: Any | None = None,
         clock: Clock | None = None,
-        overhead_meter: OverheadMeter | None = None,
+        status: CollectorStatus | None = None,
+        max_ticks: int | None = None,
+        now_ms: Callable[[], int] | None = None,
+        processes: ProcessMonitor | None = None,
     ) -> None:
-        super().__init__(daemon=True)
-        self._db_path = db_path or str(
-            Path(__file__).parent.parent / "data" / "resmon.db"
-        )
-        self._interval_ms = interval_ms or 5000
-        self._gap_factor = gap_factor or 3.0
-        self._disk_space_path = disk_space_path or str(
-            Path(self._db_path).parent
-        )
-        self._source = source or PsutilSource()
-        self._clock = clock or SystemClock()
-        self._overhead_meter = overhead_meter or OverheadMeter(self._interval_ms)
-        self._running = False
-        self._con: sqlite3.Connection | None = None
-        self._session: SamplingSession | None = None
-
-    def run(self) -> None:
-        """Main collection loop running in a background thread."""
-        self._running = True
-        self._con = connect(self._db_path)
-        init_schema(self._con)
-        self._session = SamplingSession(
-            self._source,
-            self._clock,
-            configured_interval_ms=self._interval_ms,
-            gap_factor=self._gap_factor,
-            disk_space_path=self._disk_space_path,
-        )
-        self._session.start()  # primes CPU and schedules first tick
-
-        while self._running:
-            try:
-                reading = self._session.tick()
-
-                # Write to database
-                if self._con is not None and reading is not None:
-                    avail = dict(reading.availability)
-                    insert_sample(self._con, reading, avail)
-                    self._con.commit()
-
-                # Log overhead (NFR-01 measurement)
-                self._overhead_meter.begin()
-                self._overhead_meter.end()
-
-                # Check for shutdown signal
-                if not self._running:
-                    break
-
-            except Exception as e:
-                log.warning("collection error: %s", e)
-                # Continue sampling on non-fatal errors
-
-        # Clean up on shutdown
-        if self._con is not None:
-            with self._con:
-                close_run(self._con, run_id=self._get_current_run_id())
-                self._con.commit()
-            self._con.close()
-        if self._session is not None:
-            self._session = None
+        super().__init__(name="resmon-collector", daemon=True)
+        self.processes = processes
+        self.config = config
+        self.db_path = config.storage.path
+        self.status = status or CollectorStatus()
+        self.status.expected = True
+        self.status.state = "starting"
+        self.status.interval_ms = config.collector.interval_ms
+        self._stop_event = threading.Event()
+        self._source = source if source is not None else PsutilSource()
+        self._clock = _InterruptibleClock(clock or SystemClock(), self._stop_event)
+        self._max_ticks = max_ticks
+        self._now_ms = now_ms or (lambda: int(time.time() * 1000))
+        self._overhead_window: deque[int] = deque(maxlen=60)
+        self.ready = threading.Event()
+        self.error: BaseException | None = None
 
     def stop(self) -> None:
-        """Request the thread to stop gracefully."""
-        self._running = False
+        self._stop_event.set()
 
-    def _get_current_run_id(self) -> int | None:
-        """Get the current open run ID, or None if no run is open."""
-        if self._con is None:
-            return None
-        cur = self._con.cursor()
-        cur.execute(
-            "SELECT run_id FROM runs WHERE ended_at_ms IS NULL ORDER BY started_at_ms DESC LIMIT 1"
+    # -- lifecycle ------------------------------------------------------------------------
+    def run(self) -> None:
+        con: sqlite3.Connection | None = None
+        detector: Detector | None = None
+        exit_reason = "signal"
+        try:
+            con = connect(self.db_path)
+            runs, events = repository.repair_orphans(con)
+            if runs or events:
+                log.warning("startup repair: closed %d run(s) and %d episode(s) left open",
+                            runs, events)
+            self._prune(con)
+            facts = host_facts()
+            run_id = repository.open_run(
+                con, started_at_ms=self._now_ms(),
+                sample_interval_ms=self.config.collector.interval_ms, **facts,
+            )
+            self.status.run_id = run_id
+            detector = Detector(self.config.anomaly, DatabaseSink(con, self.processes), platform=facts["platform"])
+            seeded = detector.seed(
+                repository.recent_metric_rows(con, self.config.anomaly.zscore.window))
+            log.info("collector started run_id=%d interval_ms=%d db=%s zscore_seed=%d",
+                     run_id, self.config.collector.interval_ms, self.db_path, seeded)
+            self._loop(con, detector)
+        except Exception as exc:  # recorded, logged and surfaced via status
+            exit_reason = "error"
+            self.error = exc
+            self.status.last_error = f"{type(exc).__name__}: {exc}"
+            log.exception("collector failed")
+        finally:
+            self.ready.set()
+            if con is not None:
+                try:
+                    if detector is not None:
+                        detector.shutdown()
+                    if self.status.run_id is not None:
+                        repository.close_run(
+                            con, self.status.run_id,
+                            ended_at_ms=self.status.last_sample_ts_ms or self._now_ms(),
+                            exit_reason=exit_reason,
+                        )
+                except sqlite3.Error:
+                    log.exception("collector shutdown bookkeeping failed")
+                con.close()
+            self.status.state = "failed" if exit_reason == "error" else "stopped"
+            log.info("collector stopped (%s)", exit_reason)
+
+    def _loop(self, con: sqlite3.Connection, detector: Detector) -> None:
+        session = SamplingSession(
+            self._source,
+            self._clock,
+            configured_interval_ms=self.config.collector.interval_ms,
+            gap_factor=self.config.collector.gap_factor,
+            disk_space_path=self.config.effective_disk_space_path,
         )
-        row = cur.fetchone()
-        return row[0] if row else None
+        session.start()
+        self.status.state = "running"
+        self.ready.set()
+        last_ts = repository.last_sample_ts(con)
+        prune_every_ms = self.config.storage.prune_interval_s * 1000
+        last_prune = self._now_ms()
+        ticks = 0
+
+        while not self._stop_event.is_set():
+            # thread_time counts only this thread's CPU, so the idle wait inside tick() is free
+            # and psutil's own cost is included (NFR-01).
+            started_cpu = time.thread_time_ns()
+            reading = session.tick()
+            if self._stop_event.is_set():
+                break
+            reading = self._store(con, reading, last_ts)
+            last_ts = self.status.last_sample_ts_ms or last_ts
+
+            try:
+                detector.process(reading)
+            except sqlite3.Error as exc:
+                self.status.write_errors += 1
+                log.error("anomaly event write failed: %s", exc)
+
+            if prune_every_ms > 0 and reading.ts_ms - last_prune >= prune_every_ms:
+                self._prune(con)
+                last_prune = reading.ts_ms
+
+            self._record_overhead(time.thread_time_ns() - started_cpu)
+            ticks += 1
+            if self._max_ticks is not None and ticks >= self._max_ticks:
+                break
+
+    def _store(self, con: sqlite3.Connection, reading: Reading, last_ts: int | None) -> Reading:
+        ts_ms, regressed = resolve_sample_ts_ms(last_ts, reading.ts_ms)
+        if regressed and last_ts is not None:
+            log.warning("clock_regression step_ms=%d", last_ts - reading.ts_ms + 1)
+            reading = replace(reading, ts_ms=ts_ms)
+        if reading.errors:
+            self.status.metric_errors += len(reading.errors)
+        try:
+            repository.insert_sample(con, reading)
+            con.commit()
+            self.status.samples_written += 1
+            self.status.last_sample_ts_ms = reading.ts_ms
+        except sqlite3.IntegrityError:
+            con.rollback()
+            self.status.samples_skipped += 1
+            log.warning("duplicate sample ts_ms=%d skipped (E-08)", reading.ts_ms)
+        except sqlite3.Error as exc:
+            con.rollback()
+            self.status.write_errors += 1
+            self.status.last_error = f"write failed: {exc}"
+            log.error("sample write failed: %s", exc)
+        return reading
+
+    def _prune(self, con: sqlite3.Connection) -> None:
+        retention = self.config.storage.retention_days
+        try:
+            deleted = repository.prune(
+                con, samples_days=retention.samples, events_days=retention.events,
+                runs_days=retention.runs, now_ms=self._now_ms(),
+            )
+            self.status.last_prune_ts_ms = self._now_ms()
+            if any(deleted.values()):
+                log.info("retention pruned %s", deleted)
+        except sqlite3.Error as exc:
+            log.error("prune failed: %s", exc)
+
+    def _record_overhead(self, cpu_ns: int) -> None:
+        """NFR-01: CPU time of the collector thread per cycle (excludes the API threads)."""
+        self._overhead_window.append(cpu_ns)
+        mean_ns = sum(self._overhead_window) / len(self._overhead_window)
+        interval_ns = self.config.collector.interval_ms * 1_000_000
+        self.status.overhead = {
+            "cycles": len(self._overhead_window),
+            "sample_overhead_ms_mean": round(mean_ns / 1e6, 4),
+            "cpu_share_pct_of_one_core": round(mean_ns / interval_ns * 100, 4),
+        }
+        if self.status.samples_written and self.status.samples_written % 60 == 0:
+            log.info("overhead %s", self.status.overhead)

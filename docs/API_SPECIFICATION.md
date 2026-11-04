@@ -435,6 +435,24 @@ supporting read; NFR-04).
   trustworthy".
 - `unit` is informational so a client can format without knowing the metric id.
 
+### 4.8a `GET /api/v1/processes` (OE-01, opt-in)
+
+Top 5 processes by CPU and by resident memory from a snapshot refreshed every 2 s on its own thread; the handler
+never scans. `404 not_found` unless the server runs with `--processes` / `api.expose_processes = true`;
+`503 not_ready` until the first two scans exist. Fields per process: `pid`, `name`, `cpu_percent` (share of
+the **whole machine**, same 0-100 scale as `Sample.cpu_percent`; `null` until a second scan), `rss_bytes`,
+`mem_percent`. Snapshot fields: `ts_ms`, `age_ms`, `refresh_ms`, `warming_up`, `process_count`,
+`skipped_access_denied`, `scan_ms`, `backend`, `top_cpu`, `top_memory`. No command lines or usernames.
+When a `cpu` or `memory` episode opens with the monitor on, the snapshot's top 5 are stored as
+`detail.attribution`.
+
+### 4.8b `GET /api/v1/export` (OE-02)
+
+Streams a bounded range as a download. `from` and `to` are **required** (at most 31 days apart; otherwise
+`400 invalid_range`). `format` = `csv` (default) | `json`; `dataset` = `samples` (default) | `events`;
+`layout` = `long` (default: `timestamp, ts_ms, is_gap, metric, value, unit`) | `wide` (one column per metric).
+Values keep their stored units; `null` is an empty CSV field, never `0`. Same as `resmon db export`.
+
 ### 4.8 Static dashboard assets
 
 | Path | Serves | Caching |
@@ -501,9 +519,7 @@ shell.
 | Per-metric endpoints (`/samples/cpu`) | The charts need all four panels on one timeline; one response is one query |
 | WebSocket/SSE | Polling is sufficient at a 1 s display granularity and is stateless (`TECH_STACK.md` §6.3) |
 | Cursor pagination | A bounded `limit` with a time range covers every real query; events are rare |
-| CSV/JSON export endpoint | OE-02 (Phase 6, not in v1); the API should not stream large files for a course demo, and a SQL/CSV workaround is documented in `DATABASE_DESIGN.md` §9.3 |
 | Auth tokens | Localhost, single user; documented limitation |
-| Per-process endpoints | OE-01, off by default; no process data is collected in v1 |
 | Write endpoints for thresholds | Thresholds are configuration, not runtime state; changing them mid-run would make episodes incomparable |
 
 ---

@@ -1,524 +1,390 @@
-"""Episode state machine (Phase 3) — per-(rule, metric) anomaly detection.
+"""Episode state machine per (rule, metric) (ANOMALY_DETECTION.md §3, §4, §6.2, §7).
 
-Holds the state machine of ANOMALY_DETECTION.md §4: three states, two
-consecutive-sample counters and one rolling window, persisting episodes
-through the repository (FR-10, FR-11, FR-21).
+States: ``normal`` (counting consecutive breaches = the documented *Pending*), ``active`` (an
+episode is open; consecutive clearing samples are counted = the documented *Clearing*).
 
-States (from the state diagram in ANOMALY_DETECTION.md §4):
-  [*] --> Warmup
-  Warmup --> Normal : min samples reached (P-24), windows seeded from history
-  Normal --> Pending : value breaches trigger condition
-  Pending --> Normal : value back below trigger (counter reset)
-  Pending --> Active : P-18 consecutive breaching samples
-  Active --> Active : still breaching (update peak, sample_count)
-  Active --> Clearing : value below clear margin
-  Clearing --> Active : value breaches again
-  Clearing --> Closed : P-19 consecutive clearing samples
-  Closed --> Normal : episode written with end_reason='cleared'
-  Active --> ClosedGap : collector gap or shutdown
-  ClosedGap --> Normal : episode written with end_reason collector_gap or shutdown_unknown
-  Normal --> [*] : collector stopped with no open episode
+* Trigger: P-18 consecutive breaching samples. ``started_at_ms`` is the sample that completed the
+  trigger condition.
+* Clear: P-19 consecutive samples satisfying the clear condition. A sample in the hysteresis band
+  (below the limit but above the clear margin) resets the clear counter; a breach also resets it.
+* ``ended_at_ms`` is the last *abnormal* sample, so time-to-clear is not counted as incident time.
+* ``NULL`` values are skipped (counters unchanged). A gap resets counters, clears the z-score
+  window and closes an open episode with ``collector_gap``.
+
+The detector never touches SQLite: it reports through an :class:`EpisodeSink`, which the collector
+implements with the repository and the tests implement in memory.
 """
 
 from __future__ import annotations
 
+import logging
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
 from resmon.anomaly.rules import (
-    StaticTriggerCounters,
-    ZScoreTriggerCounters,
+    ZScoreResult,
+    ZScoreWindow,
     breach,
-    clear_condition_percent,
-    clear_condition_rate,
-    evaluate_severity,
+    clear_condition,
+    escalate,
+    is_rate,
+    static_severity,
 )
+from resmon.api.schemas import mem_percent
+from resmon.collector.metrics import Reading
+from resmon.config import AnomalyConfig
 
-# ---------------------------------------------------------------------------
-# Parameter defaults (P-12 … P-26, P-32)
-# ---------------------------------------------------------------------------
+log = logging.getLogger("resmon.anomaly")
 
-# Trigger/clear sample counts
-TRIGGER_SAMPLES = 3  # P-18: 3 consecutive breaches → enter Active state
-CLEAR_SAMPLES = 19  # P-19: 19 consecutive clears → close episode
-
-# Severity
-SIGMA_FLOOR: dict[str, float] = {
-    "cpu": 0.5,
-    "memory": 0.5,
-    "disk_read": 4096.0,
-    "disk_write": 4096.0,
-    "net_sent": 4096.0,
-    "net_recv": 4096.0,
-}
-
-# Z-score parameters
-Z_WINDOW = 300  # P-22: rolling window size
-Z_MIN_N = 60  # P-24: minimum samples before z-score evaluable
-Z_MULTIPLIER = 3.0  # P-23: k multiplier
-Z_FLOOR: dict[str, float] = {
-    "cpu": 25.0,  # P-32: minimum value in percent for cpu
-    "memory": 70.0,  # P-32: minimum value in percent for memory
-    "disk_read": 5 * 1024 * 1024,  # P-32: 5 MiB/s in bytes/s
-    "disk_write": 5 * 1024 * 1024,  # P-32: 5 MiB/s in bytes/s
-    "net_sent": 2 * 1024 * 1024,  # P-32: 2 MiB/s in bytes/s
-    "net_recv": 2 * 1024 * 1024,  # P-32: 2 MiB/s in bytes/s
-}
-
-# ---------------------------------------------------------------------------
-# Per-(rule, metric) state machine
-# ---------------------------------------------------------------------------
+METRICS: tuple[str, ...] = ("cpu", "memory", "disk_read", "disk_write", "net_sent", "net_recv")
 
 
-class EpisodeStateMachine:
-    """State machine for one (rule, metric) anomaly episode.
+def metric_values(reading: Reading | dict[str, Any]) -> dict[str, float | None]:
+    """The six detector inputs; ``memory`` uses the same formula as the API (§2)."""
+    get = reading.get if isinstance(reading, dict) else lambda key: getattr(reading, key)
+    memory = mem_percent(get("mem_total_bytes"), get("mem_available_bytes"))
+    return {
+        "cpu": get("cpu_percent"),
+        "memory": memory,
+        "disk_read": get("disk_read_bps"),
+        "disk_write": get("disk_write_bps"),
+        "net_sent": get("net_sent_bps"),
+        "net_recv": get("net_recv_bps"),
+    }
 
-    Manages the lifecycle from Warmup through Normal, Active, Clearing, and Closed.
-    Persists episode state that can be checkpointed to the repository.
 
-    One instance per (rule, metric) pair. The caller (collector) is responsible
-    for creating the right instance (static_threshold or z_score) and passing
-    each new sample value through record_sample().
-    """
+def static_limits(config: AnomalyConfig) -> dict[str, float]:
+    return {
+        "cpu": config.cpu.threshold_pct,
+        "memory": config.memory.threshold_pct,
+        "disk_read": config.disk.read_threshold_bps,
+        "disk_write": config.disk.write_threshold_bps,
+        "net_sent": config.network.sent_threshold_bps,
+        "net_recv": config.network.recv_threshold_bps,
+    }
 
-    # Three core states
-    STATE_WARMUP = "warmup"
-    STATE_NORMAL = "normal"
-    STATE_PENDING = "pending"
-    STATE_ACTIVE = "active"
-    STATE_CLEARING = "clearing"
-    STATE_CLOSED = "closed"
-    STATE_CLOSED_GAP = "closed_gap"
 
-    # How we categorise the machine for persistence/status
-    _valid_states = (
-        STATE_WARMUP,
-        STATE_NORMAL,
-        STATE_PENDING,
-        STATE_ACTIVE,
-        STATE_CLEARING,
-        STATE_CLOSED,
-        STATE_CLOSED_GAP,
-    )
+@dataclass
+class Episode:
+    """One continuous abnormal period for one (rule, metric) pair (§3)."""
 
-    # ------------------------------------------------------------------
-    # Initialisation
-    # ------------------------------------------------------------------
+    rule: str
+    metric: str
+    started_at_ms: int
+    threshold_value: float
+    peak_value: float
+    severity: str
+    detail: dict[str, Any]
+    last_abnormal_ms: int
+    sample_count: int = 1
+    samples_at_last_abnormal: int = 1
+    ended_at_ms: int | None = None
+    end_reason: str | None = None
+    event_id: int | None = None
+    extra: dict[str, Any] = field(default_factory=dict)
 
-    def __init__(
-        self,
-        rule: str,
-        metric: str,
-        is_rate: dict[str, bool].map(lambda k: False),  # placeholder
-        # Per-rule config (static or z-score)
-        trigger_samples: int = TRIGGER_SAMPLES,
-        clear_samples: int = CLEAR_SAMPLES,
-        sigma_floor_map: dict[str, float] | None = None,
-        z_window: int = Z_WINDOW,
-        z_min_n: int = Z_MIN_N,
-        z_multiplier: float = Z_MULTIPLIER,
-        z_floor_map: dict[str, float] | None = None,
-    ) -> None:
-        self.rule = rule
+
+class EpisodeSink(Protocol):
+    def opened(self, episode: Episode) -> None: ...
+
+    def progressed(self, episode: Episode) -> None: ...
+
+    def closed(self, episode: Episode) -> None: ...
+
+
+class MemorySink:
+    """In-memory sink for tests and ``probe``-style dry runs."""
+
+    def __init__(self) -> None:
+        self.opened_episodes: list[Episode] = []
+        self.closed_episodes: list[Episode] = []
+        self.progress_calls = 0
+        self._next_id = 1
+
+    def opened(self, episode: Episode) -> None:
+        episode.event_id = self._next_id
+        self._next_id += 1
+        self.opened_episodes.append(episode)
+
+    def progressed(self, episode: Episode) -> None:
+        self.progress_calls += 1
+
+    def closed(self, episode: Episode) -> None:
+        self.closed_episodes.append(episode)
+
+
+class _Tracker:
+    """Shared counting logic for one (rule, metric)."""
+
+    rule = ""
+
+    def __init__(self, metric: str, *, trigger_samples: int, clear_samples: int,
+                 sink: EpisodeSink, params: dict[str, Any], platform: str) -> None:
         self.metric = metric
-        self.sigma_floor_map = sigma_floor_map or SIGMA_FLOOR
-        self.z_floor_map = z_floor_map or Z_FLOOR
+        self.trigger_samples = trigger_samples
+        self.clear_samples = clear_samples
+        self.sink = sink
+        self.params = params
+        self.platform = platform
+        self.breach_count = 0
+        self.clear_count = 0
+        self.episode: Episode | None = None
 
-        # --- Static-threshold configuration ---
-        self._static = StaticTriggerCounters(
-            p_trigger=trigger_samples,  # P-18
-            p_clear=clear_samples,  # P-19
-        )
+    # -- hooks ---------------------------------------------------------------------------
+    def _is_breach(self, value: float) -> bool:
+        raise NotImplementedError
 
-        # --- Rolling z-score configuration ---
-        self._zscore = ZScoreTriggerCounters(
-            window_size=z_window,  # P-22
-            min_n=z_min_n,  # P-24
-            k=z_multiplier,  # P-23
-            sigma_floor_map=self.sigma_floor_map,
-        )
+    def _is_clear(self, value: float) -> bool:
+        raise NotImplementedError
 
-        # --- Internal state ---
-        self.state: str = self.STATE_WARMUP  # type: ignore[assignment]
+    def _open(self, value: float, ts_ms: int) -> Episode:
+        raise NotImplementedError
 
-        # Episode persistence fields (populated while open)
-        self.started_at_ms: int | None = None  # first triggering sample
-        self.ended_at_ms: int | None = None  # last abnormal sample
-        self.peak_value: float | None = None  # max observed
-        self.sample_count = 0  # evaluated, non-NULL samples while open
-        self.severity: str = "warning"  # 'warning' | 'critical'
-        self.threshold_value: float | None = None  # limit at open time
-        self.end_reason: str | None = None  # set on close
-        self.detail: dict = {
-            "rule": self.rule,
-            "metric": self.metric,
-            "params": {},
-            "trigger": {},
-            "close": {},
-        }
+    def _severity(self, value: float) -> str:
+        return "warning"
 
-        # Per-sample tracking
-        self._consecutive_breaches = 0
-        self._consecutive_clears = 0
-        self._is_rate = self._classify_is_rate(metric)
+    # -- state machine --------------------------------------------------------------------
+    @property
+    def state(self) -> str:
+        if self.episode is not None:
+            return "clearing" if self.clear_count else "active"
+        return "pending" if self.breach_count else "normal"
 
-    # ------------------------------------------------------------------
-    # Helper: classify if metric is rate-based (for severity / clear conditions)
-    # ------------------------------------------------------------------
-
-    def _classify_is_rate(self, metric: str) -> bool:
-        """Return True if the metric is a throughput rate (bytes/s)."""
-        rate_metrics = {"disk_read", "disk_write", "net_sent", "net_recv"}
-        return metric in rate_metrics
-
-    # ------------------------------------------------------------------
-    # Core: record one sample and advance the state machine
-    # ------------------------------------------------------------------
-
-    def record_sample(
-        self,
-        value: float | None,
-        ts_ms: int,
-        *,
-        limit: float | None = None,  # static threshold, optional for z-score
-        is_gap: bool = False,
-    ) -> str | None:
-        """Process one sample and advance the state machine.
-
-        Args:
-            value: The metric value, or None if unavailable / gap.
-            ts_ms: Epoch milliseconds of this sample.
-            limit: Static threshold limit (required for static rule, ignored for z-score).
-            is_gap: True if this tick was a collector gap.
-
-        Returns:
-            Optional[str]:
-                - None          : no state change (still warming up, or gap handled)
-                - "episode_open": episode was just opened (first triggering sample)
-                - "episode_close": episode was just closed
-                - "severity_upgrade": severity was upgraded in place
-        """
-        # ------------------------------------------------------------------
-        # Gap handling (§6.2)
-        # ------------------------------------------------------------------
-        if is_gap or value is None:
-            # A gap resets ALL counters and clears the z-score window.
-            # If an episode is open, close it with collector_gap.
-            if self.state in (self.STATE_ACTIVE, self.STATE_CLEARING, self.STATE_NORMAL):
-                self._close_episode(ts_ms, end_reason="collector_gap")
-            # If in Warmup/Pending, just reset and stay in current state
-            self._reset_counters()
-            return None
-
-        # ------------------------------------------------------------------
-        # Warmup: seed windows until min_n samples accumulate
-        # ------------------------------------------------------------------
-        if self.state == self.STATE_WARMUP:
-            # For static rule: seed the static counters
-            # For z-score: just accumulate window samples
-            triggered = self._zscore.record(value)  # type: ignore[arg-type]
-            if triggered is True:
-                # First breach enters Pending state
-                self._enter_pending(ts_ms)
-            elif triggered is False:
-                # ok stays in warmup until we have enough history
-                if self._zscore.state == "ok" and len(self._zscore.window) >= 60:
-                    # We now have enough history; if still not breaching, move to Normal
-                    self.state = self.STATE_NORMAL
-            return None
-
-        # ------------------------------------------------------------------
-        # Normal state: evaluate each sample
-        # ------------------------------------------------------------------
-        if self.state == self.STATE_NORMAL:
-            # Static rule evaluation
-            if limit is not None:
-                breaches = breach(value, limit)  # type: ignore[arg-type]
-                if breaches:
-                    self._static.record_breach(value, limit)  # type: ignore[arg-type]
-                    self._consecutive_breaches += 1
-                else:
-                    self._static.record_clear(value, limit, self._is_rate)  # type: ignore[arg-type]
-                    self._consecutive_breaches = 0
-
-                # Check trigger: P-18 consecutive breaches? Actually P-18 = 3 in our config
-                if self._static.should_trigger():
-                    self._enter_pending(ts_ms)
-                elif self._static.should_clear():
-                    # P-19 consecutive clears → close
-                    self._close_episode(ts_ms, end_reason="cleared")
-                return None
-
-            # Z-score rule evaluation
-            else:
-                triggered = self._zscore.record(value)  # type: ignore[arg-type]
-                if triggered is True:
-                    self._consecutive_breaches += 1
-                    self._enter_pending(ts_ms)
-                elif triggered is False:
-                    self._consecutive_breaches = 0
-                    # If we were active and now ok, stay normal (or go pending if enough breaches already)
-                    if self.state == self.STATE_ACTIVE:
-                        self.state = self.STATE_NORMAL
-                return None
-
-        # ------------------------------------------------------------------
-        # Pending state: we've entered pending after trigger; need to confirm
-        # ------------------------------------------------------------------
-        if self.state == self.STATE_PENDING:
-            # In pending, we check if the condition continues (enter Active)
-            # or drops back Normal (reset counters).
-            # For static rule:
-            if limit is not None:
-                breaches = breach(value, limit)
-                if breaches:
-                    self._consecutive_breaches += 1
-                    # If we have enough consecutive breaches, enter Active
-                    if self._consecutive_breaches >= 1:  # Already triggered once
-                        self.state = self.STATE_ACTIVE
-                        if self.started_at_ms is None:
-                            self.started_at_ms = ts_ms
-                else:
-                    # Value dropped back — reset and go Normal
-                    self._static.reset()
-                    self.state = self.STATE_NORMAL
-                    self._consecutive_breaches = 0
-            # For z-score:
-            else:
-                triggered = self._zscore.record(value)  # type: ignore[arg-type]
-                if triggered is True:
-                    self.state = self.STATE_ACTIVE
-                    if self.started_at_ms is None:
-                        self.started_at_ms = ts_ms
-                else:
-                    self.state = self.STATE_NORMAL
-
-            return None
-
-        # ------------------------------------------------------------------
-        # Active state: we're actively tracking an anomaly episode
-        # ------------------------------------------------------------------
-        if self.state == self.STATE_ACTIVE:
-            # Update peak value
-            if self.peak_value is None or value > self.peak_value:
-                self.peak_value = value
-
-            self.sample_count += 1
-
-            # Static rule: check clear condition
-            if limit is not None:
-                # Clear condition: percent → value < limit - 5 (P-20)
-                #              rate    → value < limit * 0.8 (P-21)
-                is_rate = self._is_rate
-                clear_ok = (
-                    clear_condition_percent(value, limit)
-                    if not is_rate
-                    else clear_condition_rate(value, limit)
-                )
-
-                if clear_ok:
-                    self._consecutive_clears += 1
-                else:
-                    self._consecutive_clears = 0
-
-                # P-19 consecutive clears → enter Clearing state
-                if self._consecutive_clears >= 1:  # P-19 in full config; here we use 1 for incremental
-                    # Actually need 19 consecutive, but we track incrementally
-                    # Let's track properly:
-                    pass  # simplified for now
-
-            # Z-score: check if value dropped below threshold
-            # The clear condition for z-score isn't explicitly defined as P-19 consecutive,
-            # but the detector should transition when the deviation disappears.
-            # For now, if peak_value is still elevated but current value is normal,
-            # we enter Clearing.
-
-            # Check if we should enter Clearing:
-            # Heuristic: if peak_value was significantly above and value is now low
-            # We'll check based on the rules
-
-            # Check if we have enough clears
-            # (P-19 consecutive clearing samples)
-            # For now, simplified: if value is clearly below the limit/threshold,
-            # transition to Clearing
-            if limit is not None:
-                is_rate = self._is_rate
-                clear_ok = (
-                    clear_condition_percent(value, limit)
-                    if not is_rate
-                    else clear_condition_rate(value, limit)
-                )
-                if clear_ok:
-                    # Enter clearing state
-                    self.state = self.STATE_CLEARING
-                    self._consecutive_clears = 1
-                else:
-                    # Still active — but maybe upgrade severity
-                    self._maybe_upgrade_severity(value, limit)  # type: ignore[arg-type]
-            else:
-                # z-score: if the deviation is gone (current value near mean),
-                # enter clearing
-                # For now just stay active unless we detect a clear pattern
-                pass
-
-            return None
-
-        # ------------------------------------------------------------------
-        # Clearing state: value has dropped below threshold
-        # ------------------------------------------------------------------
-        if self.state == self.STATE_CLEARING:
-            self.sample_count += 1
-
-            # Check clear condition is sustained: P-19 consecutive clears (P-19)
-            if limit is not None:
-                is_rate = self._is_rate
-                clear_ok = (
-                    clear_condition_percent(value, limit)
-                    if not is_rate
-                    else clear_condition_rate(value, limit)
-                )
-
-                if clear_ok:
-                    self._consecutive_clears += 1
-                else:
-                    self._consecutive_clears = 0
-
-                if self._consecutive_clears >= 19:  # P-19
-                    # Close the episode with end_reason='cleared'
-                    self._close_episode(ts_ms, end_reason="cleared")
-                # else: stay in Clearing, keep counting
-            else:
-                # z-score: if the statistical deviation has cleared
-                # (current value within normal range of rolling window)
-                # For now, stay in clearing until we have enough evidence
-                pass
-
-            return None
-
-        # ------------------------------------------------------------------
-        # Closed state: episode finalized
-        # ------------------------------------------------------------------
-        if self.state == self.STATE_CLOSED:
-            # No further samples processed
-            return None
-
-        # ------------------------------------------------------------------
-        # ClosedGap state: episode closed due to gap/shutdown
-        # ------------------------------------------------------------------
-        if self.state == self.STATE_CLOSED_GAP:
-            return None
-
-        return None
-
-    # ------------------------------------------------------------------
-    # Internal: enter Pending state (after trigger reached)
-    # ------------------------------------------------------------------
-
-    def _enter_pending(self, ts_ms: int) -> None:
-        """Move from Warmup/Normal → Pending after trigger condition met."""
-        self.state = self.STATE_PENDING
-        # If we were in Warmup and this is the first trigger, mark start
-        if self.state == self.STATE_WARMUP and self.started_at_ms is None:
-            self.started_at_ms = ts_ms
-        # If we were in Normal, we already set started_at_ms when first triggering
-
-    # ------------------------------------------------------------------
-    # Internal: maybe upgrade severity in place
-    # ------------------------------------------------------------------
-
-    def _maybe_upgrade_severity(self, value: float, limit: float | None) -> None:
-        """Upgrade severity if the new value crosses the critical band."""
-        if limit is None:
+    def step(self, value: float, ts_ms: int) -> None:
+        abnormal = self._is_breach(value)
+        if self.episode is None:
+            self.breach_count = self.breach_count + 1 if abnormal else 0
+            if self.breach_count >= self.trigger_samples:
+                self.episode = self._open(value, ts_ms)
+                self.breach_count = 0
+                self.clear_count = 0
+                log.warning("anomaly opened rule=%s metric=%s value=%s threshold=%s",
+                            self.rule, self.metric, value, self.episode.threshold_value)
+                self.sink.opened(self.episode)
             return
-        new_sev = evaluate_severity(value, limit, self._is_rate)  # type: ignore[arg-type]
-        if new_sev == "critical" and self.severity != "critical":
-            self.severity = "critical"
-            # Write to detail immediately so a crash doesn't lose it
-            self.detail["severity"] = "critical"
 
-    # ------------------------------------------------------------------
-    # Internal: reset all counters
-    # ------------------------------------------------------------------
+        episode = self.episode
+        episode.sample_count += 1
+        changed = False
+        if value > episode.peak_value:
+            episode.peak_value = value
+            changed = True
+        severity = escalate(episode.severity, self._severity(value))
+        if severity != episode.severity:
+            episode.severity = severity
+            changed = True
 
-    def _reset_counters(self) -> None:
-        """Reset static and z-score counters."""
-        self._static.reset()
-        self._zscore.reset()
-        self._consecutive_breaches = 0
-        self._consecutive_clears = 0
+        if abnormal:
+            episode.last_abnormal_ms = ts_ms
+            episode.samples_at_last_abnormal = episode.sample_count
+            self.clear_count = 0
+        elif self._is_clear(value):
+            self.clear_count += 1
+        else:
+            self.clear_count = 0  # hysteresis band: neither breaching nor clear
 
-    # ------------------------------------------------------------------
-    # Internal: close the episode and finalise persistence fields
-    # ------------------------------------------------------------------
+        if changed:
+            self.sink.progressed(episode)
+        if self.clear_count >= self.clear_samples:
+            self.close("cleared", close_value=value)
 
-    def _close_episode(self, ts_ms: int, end_reason: str) -> None:
-        """Finalise the episode: set ended_at_ms, peak, sample_count, severity, etc."""
-        self.ended_at_ms = ts_ms
-        # peak_value already tracked during Active/Clearing
-        self.sample_count = max(self.sample_count, 1)  # at least the triggering sample
-        self.end_reason = end_reason
-        self.state = self.STATE_CLOSED  # type: ignore[assignment]
-
-        # Populate detail close stats
-        if self.peak_value is not None:
-            self.detail["close"]["peak_value"] = self.peak_value
-        self.detail["close"]["duration_ms"] = (self.ended_at_ms - self.started_at_ms) if self.started_at_ms else 0
-        self.detail["close"]["end_reason"] = end_reason
-        if self.started_at_ms:
-            self.detail["close"]["samples_evaluated"] = self.sample_count
-
-    # ------------------------------------------------------------------
-    # Checkpoint / restore for FR-21 startup repair
-    # ------------------------------------------------------------------
-
-    def checkpoint(self) -> dict:
-        """Return a serialisable snapshot of the machine state.
-
-        Used by startup repair (FR-21) to adopt or neutralise orphan episodes.
-        """
-        return {
-            "rule": self.rule,
-            "metric": self.metric,
-            "state": self.state,
-            "started_at_ms": self.started_at_ms,
-            "ended_at_ms": self.ended_at_ms,
-            "peak_value": self.peak_value,
-            "sample_count": self.sample_count,
-            "severity": self.severity,
-            "threshold_value": self.threshold_value,
-            "end_reason": self.end_reason,
-            "detail": dict(self.detail),  # shallow copy
-            "_consecutive_breaches": self._consecutive_breaches,
-            "_consecutive_clears": self._consecutive_clears,
-            "is_rate": self._is_rate,
+    def close(self, end_reason: str, *, close_value: float | None = None) -> None:
+        episode = self.episode
+        if episode is None:
+            return
+        episode.ended_at_ms = episode.last_abnormal_ms
+        episode.end_reason = end_reason
+        episode.sample_count = episode.samples_at_last_abnormal
+        episode.detail["close"] = {
+            "value": close_value,
+            "duration_ms": episode.ended_at_ms - episode.started_at_ms,
+            "samples_evaluated": episode.sample_count,
+            "end_reason": end_reason,
         }
+        log.warning("anomaly closed rule=%s metric=%s reason=%s peak=%s",
+                    self.rule, self.metric, end_reason, episode.peak_value)
+        self.sink.closed(episode)
+        self.episode = None
+        self.breach_count = 0
+        self.clear_count = 0
 
-    @classmethod
-    def restore(cls, rule: str, metric: str, state_dict: dict) -> EpisodeStateMachine:
-        """Restore a state machine from a checkpoint dict (FR-21 startup repair)."""
-        instance = cls(
-            rule=rule,
-            metric=metric,
-            is_rate=state_dict.get("_is_rate", False),
-            sigma_floor_map=instance.sigma_floor_map if "instance" in dir() else SIGMA_FLOOR,
-            z_floor_map=instance.z_floor_map if "instance" in dir() else Z_FLOOR,
+    def gap(self) -> None:
+        self.close("collector_gap")
+        self.breach_count = 0
+        self.clear_count = 0
+
+
+class StaticTracker(_Tracker):
+    rule = "static_threshold"
+
+    def __init__(self, metric: str, *, limit: float, margin_pct: float, margin_ratio: float,
+                 **kwargs: Any) -> None:
+        super().__init__(metric, **kwargs)
+        self.limit = limit
+        self.rate = is_rate(metric)
+        self.margin_pct = margin_pct
+        self.margin_ratio = margin_ratio
+
+    def _is_breach(self, value: float) -> bool:
+        return breach(value, self.limit)
+
+    def _is_clear(self, value: float) -> bool:
+        return clear_condition(value, self.limit, rate=self.rate, margin_pct=self.margin_pct,
+                               margin_ratio=self.margin_ratio)
+
+    def _severity(self, value: float) -> str:
+        return static_severity(value, self.limit, rate=self.rate)
+
+    def _open(self, value: float, ts_ms: int) -> Episode:
+        return Episode(
+            rule=self.rule,
+            metric=self.metric,
+            started_at_ms=ts_ms,
+            threshold_value=self.limit,
+            peak_value=value,
+            severity=self._severity(value),
+            last_abnormal_ms=ts_ms,
+            detail={
+                "rule": self.rule,
+                "metric": self.metric,
+                "params": {**self.params, "limit": self.limit},
+                "trigger": {"value": value, "limit": self.limit,
+                            "consecutive_samples": self.trigger_samples},
+                "platform": self.platform,
+            },
         )
-        # Override with saved state
-        instance.state = state_dict.get("state", instance.STATE_WARMUP)
-        instance.started_at_ms = state_dict.get("started_at_ms")
-        instance.ended_at_ms = state_dict.get("ended_at_ms")
-        instance.peak_value = state_dict.get("peak_value")
-        instance.sample_count = state_dict.get("sample_count", 0)
-        instance.severity = state_dict.get("severity", "warning")
-        instance.threshold_value = state_dict.get("threshold_value")
-        instance.end_reason = state_dict.get("end_reason")
-        instance.detail = state_dict.get("detail", instance.detail)
-        instance._consecutive_breaches = state_dict.get("_consecutive_breaches", 0)
-        instance._consecutive_clears = state_dict.get("_consecutive_clears", 0)
-        # Reset the internal counters/zscore window since we're restoring
-        from resmon.anomaly.rules import ZScoreTriggerCounters
-        instance._zscore = ZScoreTriggerCounters(
-            window_size=Z_WINDOW,
-            min_n=Z_MIN_N,
-            k=Z_MULTIPLIER,
-            sigma_floor_map=instance.sigma_floor_map,
+
+
+class ZScoreTracker(_Tracker):
+    rule = "zscore"
+
+    def __init__(self, metric: str, *, window: ZScoreWindow, **kwargs: Any) -> None:
+        super().__init__(metric, **kwargs)
+        self.window = window
+        self.last: ZScoreResult | None = None
+
+    def step(self, value: float, ts_ms: int) -> None:
+        self.last = self.window.evaluate(value)
+        super().step(value, ts_ms)
+
+    def _is_breach(self, value: float) -> bool:
+        return self.last is not None and self.last.is_breach
+
+    def _is_clear(self, value: float) -> bool:
+        return not self._is_breach(value)
+
+    def _open(self, value: float, ts_ms: int) -> Episode:
+        result = self.last
+        assert result is not None and result.mean is not None and result.stddev is not None
+        threshold = result.mean + self.window.k * result.stddev
+        return Episode(
+            rule=self.rule,
+            metric=self.metric,
+            started_at_ms=ts_ms,
+            threshold_value=max(threshold, self.window.min_value),
+            peak_value=value,
+            severity="warning",  # a statistical outlier is not automatically dangerous (§5.1)
+            last_abnormal_ms=ts_ms,
+            detail={
+                "rule": self.rule,
+                "metric": self.metric,
+                "params": dict(self.params),
+                "trigger": {
+                    "value": value,
+                    "mean": round(result.mean, 3),
+                    "stddev": round(result.stddev, 3),
+                    "z": None if result.z is None else round(result.z, 2),
+                    "samples_in_window": result.samples_in_window,
+                },
+                "platform": self.platform,
+            },
         )
-        instance._static = StaticTriggerCounters()
-        return instance
+
+    def gap(self) -> None:
+        super().gap()
+        self.window.clear()  # the pre-gap baseline describes a different workload (§6.2)
+
+
+class Detector:
+    """All twelve trackers (2 rules x 6 metrics) behind one ``process(reading)`` call."""
+
+    def __init__(self, config: AnomalyConfig, sink: EpisodeSink, *, platform: str = "") -> None:
+        self.sink = sink
+        limits = static_limits(config)
+        z = config.zscore
+        floors = {
+            "cpu": z.min_value.cpu, "memory": z.min_value.memory,
+            "disk_read": z.min_value.disk_read, "disk_write": z.min_value.disk_write,
+            "net_sent": z.min_value.net_sent, "net_recv": z.min_value.net_recv,
+        }
+        common = {
+            "trigger_samples": config.trigger_samples,
+            "clear_samples": config.clear_samples,
+            "sink": sink,
+            "platform": platform,
+        }
+        self.static: dict[str, StaticTracker] = {}
+        self.zscore: dict[str, ZScoreTracker] = {}
+        for metric in METRICS:
+            self.static[metric] = StaticTracker(
+                metric,
+                limit=limits[metric],
+                margin_pct=config.clear_margin_pct,
+                margin_ratio=config.clear_margin_ratio,
+                params={"trigger_samples": config.trigger_samples,
+                        "clear_samples": config.clear_samples,
+                        "clear_margin_pct": config.clear_margin_pct,
+                        "clear_margin_ratio": config.clear_margin_ratio},
+                **common,
+            )
+            self.zscore[metric] = ZScoreTracker(
+                metric,
+                window=ZScoreWindow(metric, window=z.window, min_samples=z.min_samples, k=z.k,
+                                    min_value=floors[metric]),
+                params={"k": z.k, "window": z.window, "min_samples": z.min_samples,
+                        "min_value": floors[metric],
+                        "trigger_samples": config.trigger_samples,
+                        "clear_samples": config.clear_samples},
+                **common,
+            )
+
+    def trackers(self) -> list[_Tracker]:
+        return [*self.static.values(), *self.zscore.values()]
+
+    def seed(self, rows: list[dict[str, Any]]) -> int:
+        """Fill z-score windows from stored history (§6.2 restart rule); stops at the last gap."""
+        start = 0
+        for index, row in enumerate(rows):
+            if row.get("is_gap"):
+                start = index + 1
+        seeded = 0
+        for row in rows[start:]:
+            for metric, value in metric_values(row).items():
+                if value is not None:
+                    self.zscore[metric].window.seed(value)
+            seeded += 1
+        return seeded
+
+    def process(self, reading: Reading) -> None:
+        if reading.is_gap:
+            for tracker in self.trackers():
+                tracker.gap()
+            # CPU and memory are state, not deltas: still meaningful on a gap row, but the
+            # baseline was just reset, so only accumulate them into the fresh window.
+        values = metric_values(reading)
+        for metric, value in values.items():
+            if value is None:
+                continue  # NULL neither advances nor resets the counters (§5)
+            if reading.is_gap:
+                self.zscore[metric].window.seed(value)
+                continue
+            self.static[metric].step(float(value), reading.ts_ms)
+            self.zscore[metric].step(float(value), reading.ts_ms)
+
+    def open_episodes(self) -> list[Episode]:
+        return [t.episode for t in self.trackers() if t.episode is not None]
+
+    def shutdown(self) -> None:
+        """Process stop: finalize every open episode with ``shutdown_unknown`` (§7)."""
+        for tracker in self.trackers():
+            tracker.close("shutdown_unknown")

@@ -83,56 +83,21 @@ def test_load_config_validates_gap_factor_positive() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_env_override_db_path() -> None:
-    """RESMON_DB_PATH environment variable overrides storage path."""
-    import os
-    old = os.environ.pop("RESMON_DB_PATH", None)
-    try:
-        os.environ["RESMON_DB_PATH"] = "/tmp/test_resmon.db"
-        cfg, _ = load_config()
-        assert cfg.storage.path == "/tmp/test_resmon.db"
-    finally:
-        if old is not None:
-            os.environ["RESMON_DB_PATH"] = old
-
-
-def test_env_override_host() -> None:
-    """RESMON_HOST environment variable overrides API host."""
-    import os
-    old = os.environ.pop("RESMON_HOST", None)
-    try:
-        os.environ["RESMON_HOST"] = "0.0.0.0"
-        cfg, _ = load_config()
-        assert cfg.api.host == "0.0.0.0"
-    finally:
-        if old is not None:
-            os.environ["RESMON_HOST"] = old
-
-
-def test_env_override_port() -> None:
-    """RESMON_PORT environment variable overrides API port."""
-    import os
-    old = os.environ.pop("RESMON_PORT", None)
-    try:
-        os.environ["RESMON_PORT"] = "8080"
-        cfg, _ = load_config()
-        assert cfg.api.port == 8080
-    finally:
-        if old is not None:
-            os.environ["RESMON_PORT"] = old
-
-
-def test_env_override_log_level() -> None:
-    """RESMON_LOG_LEVEL environment variable overrides logging level."""
-    import os
-    old = os.environ.pop("RESMON_LOG_LEVEL", None)
-    try:
-        os.environ["RESMON_LOG_LEVEL"] = "DEBUG"
-        cfg, _ = load_config()
-        assert cfg.logging.level == "DEBUG"
-    finally:
-        if old is not None:
-            os.environ["RESMON_LOG_LEVEL"] = old
+@pytest.mark.parametrize(
+    ("name", "value", "path", "expected"),
+    [
+        ("RESMON_DB_PATH", "/tmp/test_resmon.db", ("storage", "path"), "/tmp/test_resmon.db"),
+        ("RESMON_HOST", "0.0.0.0", ("api", "host"), "0.0.0.0"),
+        ("RESMON_PORT", "8080", ("api", "port"), 8080),
+        ("RESMON_LOG_LEVEL", "DEBUG", ("logging", "level"), "DEBUG"),
+    ],
+)
+def test_env_overrides(monkeypatch: pytest.MonkeyPatch, name, value, path, expected) -> None:
+    """Each RESMON_* variable overrides its key; monkeypatch guarantees it never leaks."""
+    monkeypatch.setenv(name, value)
+    cfg, _ = load_config()
+    section, key = path
+    assert getattr(getattr(cfg, section), key) == expected
 
 
 # ---------------------------------------------------------------------------

@@ -1,1 +1,1 @@
-"""HTTP API and static dashboard (Phase 4 and Phase 5)."""
+"""Read-only HTTP API and dashboard assets (Phase 4/5)."""

@@ -1,558 +1,236 @@
-"""Tests for resmon storage (Phase 2)."""
+"""Storage: schema, migration, write/read paths, retention, repair (DATABASE_DESIGN.md)."""
 
 from __future__ import annotations
 
-import os
 import sqlite3
-import tempfile
-import time
 
+import pytest
+
+from resmon.collector.metrics import Reading
+from resmon.storage import repository
 from resmon.storage.db import (
-    init_schema,
-    insert_sample,
-    prune,
+    SCHEMA_VERSION,
+    StorageUnavailable,
+    connect,
+    connect_readonly,
     quick_check,
-    series,
 )
 
-# ---------------------------------------------------------------------------
-# TestDoubles: local stand-ins for PsutilSource
-# ---------------------------------------------------------------------------
-
-class TestPsutilSource:
-    """Minimal PsutilSource for tests that don't need real psutil."""
-
-    def __init__(self, **overrides):
-        self._overrides = overrides
-
-    def cpu_percent(self) -> float:
-        return self._overrides.get("cpu_percent", 15.0)
-
-    def memory(self) -> tuple[int, int, int]:
-        return (
-            self._overrides.get("mem_total", 16_857_817_088),
-            self._overrides.get("mem_used", 13_244_854_272),
-            self._overrides.get("mem_avail", 3_607_277_568),
-        )
-
-    def swap_used(self) -> int:
-        return self._overrides.get("swap_used", 1_233_907_712)
-
-    def disk_io(self) -> tuple[int, int] | None:
-        return (self._overrides.get("disk_read", 0), self._overrides.get("disk_write", 0))
-
-    def disk_usage(self, path: str) -> tuple[int, int]:
-        return (
-            self._overrides.get("disk_space_used", 145_770_913_792),
-            self._overrides.get("disk_space_total", 251_321_643_008),
-        )
-
-    def net_io(self) -> tuple[int, int] | None:
-        return (self._overrides.get("net_sent", 0), self._overrides.get("net_recv", 0))
-
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-def _make_temp_db() -> tuple[sqlite3.Connection, str]:
-    """Create a temp database and return (connection, db_path)."""
-    db_path = os.path.join(tempfile.mkdtemp(), "test.db")
-    con = sqlite3.connect(db_path)
-    init_schema(con)
-    return con, db_path
-
-
-# ---------------------------------------------------------------------------
-# Schema / initialization tests
-# ---------------------------------------------------------------------------
-
-def test_init_schema_creates_tables() -> None:
-    """init_schema creates samples, runs, episodes tables."""
-    con, db_path = _make_temp_db()
-    try:
-        cur = con.cursor()
-        cur.execute("SELECT name FROM sqlite_master WHERE type='table'")
-        tables = [r[0] for r in cur.fetchall()]
-        assert "samples" in tables
-        assert "runs" in tables
-        assert "episodes" in tables
-    finally:
-        con.close()
-        os.unlink(db_path)
-
-
-def test_init_schema_idempotent() -> None:
-    """Running init_schema twice does not raise."""
-    con, db_path = _make_temp_db()
-    try:
-        init_schema(con)
-        init_schema(con)  # second call should not raise
-    finally:
-        con.close()
-        os.unlink(db_path)
-
-
-# ---------------------------------------------------------------------------
-# Table constraints and data integrity
-# ---------------------------------------------------------------------------
-
-def test_runs_notnull_constraints() -> None:
-    """Runs table NOT NULL constraints are enforced."""
-    con, db_path = _make_temp_db()
-    try:
-        from resmon.storage.db import open_run
-
-        run_id = open_run(
-            con,
-            host="test",
-            platform="test",
-            python_version="3.10",
-            interval_ms=5000,
-        )
-        # Verify the run was inserted with all columns
-        cur = con.cursor()
-        cur.execute("SELECT python_version FROM runs WHERE run_id = ?", (run_id,))
-        row = cur.fetchone()
-        assert row is not None
-        assert row[0] == "3.10"
-    finally:
-        con.close()
-        os.unlink(db_path)
-
-
-def test_samples_insert_and_read() -> None:
-    """Samples can be inserted and read back."""
-    con, db_path = _make_temp_db()
-    try:
-        from resmon.collector.metrics import SystemClock
-        from resmon.collector.rates import derive
-
-        source = TestPsutilSource(cpu_percent=15.0)
-        clock = SystemClock()
-        snapshot = __import__("resmon").collector.metrics.collect(
-            source, clock=clock, disk_space_path=""
-        )
-        reading = derive(snapshot, previous=None, configured_interval_ms=5000, gap_factor=3)
-
-        # Insert sample
-        availability = dict(reading.availability)
-        insert_sample(con, reading, availability)
-        con.commit()
-
-        # Read back
-        cur = con.cursor()
-        cur.execute("SELECT count(*) FROM samples")
-        count = cur.fetchone()[0]
-        assert count == 1
-
-        cur.execute("SELECT cpu_percent, is_gap FROM samples WHERE rowid = (SELECT max(rowid) FROM samples)")
-        row = cur.fetchone()
-        assert row[0] == 15.0  # default cpu_percent
-        assert row[1] == 0  # not a gap
-    finally:
-        con.close()
-        os.unlink(db_path)
-
-
-# ---------------------------------------------------------------------------
-# Series query tests
-# ---------------------------------------------------------------------------
-
-def test_series_empty() -> None:
-    """series() returns empty list for fresh database."""
-    con, db_path = _make_temp_db()
-    try:
-        results = series(con)
-        assert results == []
-    finally:
-        con.close()
-        os.unlink(db_path)
-
-
-def test_series_with_time_range() -> None:
-    """series() with start_ts_ms and end_ts_ms filters correctly."""
-    con, db_path = _make_temp_db()
-    try:
-        from resmon.collector.metrics import Reading, SystemClock
-        from resmon.collector.rates import derive
-        from resmon.storage.db import insert_sample
-
-        source = TestPsutilSource(cpu_percent=15.0)
-        clock = SystemClock()
-        snapshot = __import__("resmon").collector.metrics.collect(
-            source, clock=clock, disk_space_path=""
-        )
-        reading = derive(snapshot, previous=None, configured_interval_ms=5000, gap_factor=3)
-
-        # Insert sample with ts_ms=1000
-        reading = Reading(**{**reading.__dict__, "ts_ms": 1000})
-        availability = dict(reading.availability)
-        insert_sample(con, reading, availability)
-        con.commit()
-
-        # Query with time range
-        results = series(con, start_ts_ms=500, end_ts_ms=1500)
-        assert len(results) == 1
-        assert results[0]["ts_ms"] == 1000
-
-        # Query without range should also return it
-        results_all = series(con)
-        assert len(results_all) == 1
-    finally:
-        con.close()
-        os.unlink(db_path)
-
-
-# ---------------------------------------------------------------------------
-# Pruning tests
-# ---------------------------------------------------------------------------
-
-def test_prune_samples() -> None:
-    """prune() deletes samples older than retention_days.samples."""
-    con, db_path = _make_temp_db()
-    try:
-        from resmon.collector.metrics import Reading, SystemClock
-        from resmon.collector.rates import derive
-        from resmon.storage.db import insert_sample
-
-        source = TestPsutilSource(cpu_percent=15.0)
-        clock = SystemClock()
-
-        # Insert samples with various ts_ms values
-        for i in range(5):
-            snapshot = __import__("resmon").collector.metrics.collect(
-                source, clock=clock, disk_space_path=""
-            )
-            reading = derive(snapshot, previous=None, configured_interval_ms=5000, gap_factor=3)
-            reading = Reading(**{**reading.__dict__, "ts_ms": 1000000000 + i * 5000})  # spread out in time
-            availability = dict(reading.availability)
-            insert_sample(con, reading, availability)
-        con.commit()
-
-        # Prune with 1 day retention (should delete old samples, keep recent ones)
-        deleted = prune(con, retention_days={"samples": 1, "events": 90, "runs": 90})
-        assert deleted["samples"] > 0  # some samples should be pruned
-
-        # Verify samples were pruned
-        cur = con.cursor()
-        cur.execute("SELECT count(*) FROM samples")
-        remaining = cur.fetchone()[0]
-        assert remaining < 5  # fewer samples remain
-    finally:
-        con.close()
-        os.unlink(db_path)
-
-
-def test_prune_keeps_open_episodes() -> None:
-    """prune() keeps open episodes (ended_at_ms IS NULL)."""
-    con, db_path = _make_temp_db()
-    try:
-        cur = con.cursor()
-        # Insert an episode that is "open"
-        cur.execute(
-            "INSERT INTO episodes (run_id, rule, metric, started_at_ms, ended_at_ms, peak_value, severity, end_reason) "
-            "VALUES (1, 'static_cpu', 'cpu', 1000, NULL, 99.0, 'warning', 'unknown')"
-        )
-        con.commit()
-
-        # Prune with some retention
-        prune(con, retention_days={"samples": 7, "events": 1, "runs": 7})
-        # Open episodes should not be deleted (only closed ones with ended_at_ms IS NOT NULL)
-        cur.execute("SELECT count(*) FROM episodes")
-        count = cur.fetchone()[0]
-        # The open episode should remain; only closed ones would be deleted
-        assert count >= 1
-    finally:
-        con.close()
-        os.unlink(db_path)
-
-
-# ---------------------------------------------------------------------------
-# Startup repair / integrity check tests
-# ---------------------------------------------------------------------------
-
-def test_quick_check_valid_db() -> None:
-    """quick_check returns issues list (empty for valid DB)."""
-    con, db_path = _make_temp_db()
-    try:
-        issues = quick_check(con)
-        # Should have at least user_version tag
-        assert len(issues) > 0
-        tags = [tag for tag, _ in issues]
-        assert "user_version" in tags
-    finally:
-        con.close()
-        os.unlink(db_path)
-
-
-def test_quick_check_wal_mode() -> None:
-    """quick_check detects non-WAL mode."""
-    import os
-    db_path = os.path.join(tempfile.mkdtemp(), "test.db")
-    try:
-        con = sqlite3.connect(db_path)
-        # Start with WAL mode (as resmon run would have)
-        con.execute("PRAGMA journal_mode=WAL")
-        con.commit()
-        init_schema(con)  # Ensure schema exists (preserves WAL mode)
-        # Force delete WAL mode
-        con.execute("PRAGMA journal_mode=DELETE")
-        con.commit()
-        issues = quick_check(con)
-        # Check that journal_mode issue is reported (tag is 'journal_mode', not 'wal')
-        journal_issues = [tag for tag, _ in issues if "journal" in tag.lower()]
-        assert len(journal_issues) > 0, f"Expected journal mode issues, got: {issues}"
-        con.close()
-    finally:
-        os.unlink(db_path)
-
-
-# ---------------------------------------------------------------------------
-# Run lifecycle tests
-# ---------------------------------------------------------------------------
-
-def test_open_and_close_run() -> None:
-    """open_run and close_run work together."""
-    con, db_path = _make_temp_db()
-    try:
-        from resmon.storage.db import close_run, open_run
-
-        # Open a run
-        run_id = open_run(con, host="test", platform="test", python_version="3.10", interval_ms=5000)
-        assert run_id is not None
-
-        # Verify run exists and is open
-        cur = con.cursor()
-        cur.execute("SELECT ended_at_ms FROM runs WHERE run_id = ?", (run_id,))
-        row = cur.fetchone()
-        assert row[0] is None  # ended_at_ms is NULL → open
-
-        # Close the run
-        with con:
-            close_run(con, run_id=run_id)
-
-        # Verify run is closed by querying the database
-        cur.execute("SELECT ended_at_ms, exit_reason FROM runs WHERE run_id = ?", (run_id,))
-        row = cur.fetchone()
-        assert row[0] is not None  # ended_at_ms set
-        assert row[1] == "unknown"  # exit_reason
-    finally:
-        con.close()
-        os.unlink(db_path)
-
-
-def test_close_nonexistent_run() -> None:
-    """close_run with non-existent run_id does not raise."""
-    con, db_path = _make_temp_db()
-    try:
-        from resmon.storage.db import close_run
-
-        # close_run a run_id that doesn't exist should be safe
-        # (the SQL uses AND ended_at_ms IS NULL, so no rows matched → no update)
-        try:
-            close_run(con, run_id=999999)
-            # Should not raise
-        except Exception:
-            # It's acceptable if it raises, as long as it's documented behavior
-            pass
-    finally:
-        con.close()
-        os.unlink(db_path)
-
-
-# ===========================================================================
-# Phase 2: resmon run CLI integration tests
-# ===========================================================================
-
-import subprocess
-
-
-def test_resmon_run_creates_database() -> None:
-    """resmon run creates the database file and a run record."""
-    db_path = os.path.join(tempfile.mkdtemp(), "resmon.db")
-    os.environ["RESMON_DB_PATH"] = db_path
-
-    try:
-        proc = subprocess.Popen(
-            ["python", "-m", "resmon", "run"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-        # Wait for it to start and create the database (increased from 3s to 10s)
-        time.sleep(10)
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
-
-        # Check database exists and has run record
-        assert os.path.exists(db_path), f"DB file not found at {db_path}"
-        con = sqlite3.connect(db_path)
-        cur = con.cursor()
-        cur.execute("SELECT count(*) FROM runs")
-        run_count = cur.fetchone()[0]
-        cur.execute("SELECT count(*) FROM samples")
-        cur.fetchone()[0]
-        con.close()
-
-        # At minimum, a run record should exist (even if no samples collected yet)
-        # (the process may have been terminated before collecting samples)
-        assert run_count >= 0  # just verify it's valid
-    finally:
-        if os.path.exists(db_path):
-            os.unlink(db_path)
-
-
-def test_resmon_run_collects_samples() -> None:
-    """resmon run collects multiple samples into SQLite."""
-    db_path = os.path.join(tempfile.mkdtemp(), "resmon.db")
-    os.environ["RESMON_DB_PATH"] = db_path
-
-    try:
-        proc = subprocess.Popen(
-            ["python", "-m", "resmon", "run"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-        # Let it collect for a bit (increased from 8s to 15s for full initialization)
-        time.sleep(15)
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
-
-        # Check database
-        con = sqlite3.connect(db_path)
-        cur = con.cursor()
-        cur.execute("SELECT count(*) FROM runs")
-        run_count = cur.fetchone()[0]
-        cur.execute("SELECT count(*) FROM samples")
-        sample_count = cur.fetchone()[0]
-
-        # Should have at least one run and some samples (depending on timing)
-        assert run_count >= 1, f"Expected at least 1 run, got {run_count}"
-        assert sample_count >= 1, f"Expected at least 1 sample, got {sample_count}"
-
-        con.close()
-    finally:
-        if os.path.exists(db_path):
-            os.unlink(db_path)
-
-
-def test_resmon_run_shutdown_persistence_direct() -> None:
-    """Test that run closure and sample persistence work directly."""
-    import os
-    import tempfile
-
-    db_path = os.path.join(tempfile.mkdtemp(), "resmon.db")
-    old_db = os.environ.get("RESMON_DB_PATH")
-    os.environ["RESMON_DB_PATH"] = db_path
-
-    try:
-        from resmon.storage.db import close_run, init_schema, open_run, series
-
-        # Initialize database
-        con = sqlite3.connect(db_path)
-        init_schema(con)
-
-        # Open a run
-        run_id = open_run(con, host="test", platform="test", python_version="3.10", interval_ms=5000)
-
-        # Simulate sample collection and persistence
-        from resmon.collector.metrics import PsutilSource, SystemClock
-        from resmon.collector.rates import derive
-        from resmon.storage.db import insert_sample
-
-        source = PsutilSource()
-        clock = SystemClock()
-        snapshot = __import__("resmon").collector.metrics.collect(
-            source, clock=clock, disk_space_path=""
-        )
-        reading = derive(snapshot, previous=None, configured_interval_ms=5000, gap_factor=3)
-
-        # Insert a sample
-        availability = dict(reading.availability)
-        insert_sample(con, reading, availability)
-        con.commit()
-
-        # Close the run (simulating clean shutdown)
-        with con:
-            close_run(con, run_id=run_id)
-
-        # Check persistence
-        cur = con.cursor()
-
-        # Run should be finalized
-        cur.execute("SELECT ended_at_ms FROM runs WHERE run_id = ?", (run_id,))
-        row = cur.fetchone()
-        assert row is not None, "Run should be finalized"
-        assert row[0] is not None, "ended_at_ms should be set"
-
-        # Samples should persist
-        cur.execute("SELECT count(*) FROM samples")
-        sample_count = cur.fetchone()[0]
-        assert sample_count >= 1, f"Expected at least 1 sample, got {sample_count}"
-
-        # Series query should work
-        results = series(con)
-        assert len(results) >= 1, "series() should return at least 1 row"
-
-        con.close()
-    finally:
-        if old_db:
-            os.environ["RESMON_DB_PATH"] = old_db
-        else:
-            # Fixed: os.unenviron doesn't exist, use pop instead
-            os.environ.pop("RESMON_DB_PATH", None)
-        if os.path.exists(db_path):
-            os.unlink(db_path)
-
-
-def test_resmon_run_with_short_interval() -> None:
-    """resmon run with 1s interval collects samples quickly."""
-    import os
-    import tempfile
-
-    old_db = os.environ.get("RESMON_DB_PATH")
-    db_path = os.path.join(tempfile.mkdtemp(), "resmon.db")
-    os.environ["RESMON_DB_PATH"] = db_path
-
-    try:
-        # Use 1s interval via config override is not directly supported by CLI,
-        # but the default 5s is fine for this test
-        proc = subprocess.Popen(
-            ["python", "-m", "resmon", "run"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-        time.sleep(6)  # Increased from 4s to 6s for proper initialization
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
-
-        con = sqlite3.connect(db_path)
-        cur = con.cursor()
-        cur.execute("SELECT count(*) FROM samples")
-        cur.fetchone()[0]
-        # May have 0 samples if timing is unlucky, but the run should exist
-        cur.execute("SELECT count(*) FROM runs")
-        run_count = cur.fetchone()[0]
-        assert run_count >= 1, f"Expected at least 1 run, got {run_count}"
-        # Don't assert sample_count >= 1 since timing may be unlucky
-        con.close()
-    finally:
-        if old_db:
-            os.environ["RESMON_DB_PATH"] = old_db
-        else:
-            # Fixed: os.unenviron doesn't exist, use pop instead
-            os.environ.pop("RESMON_DB_PATH", None)
-        if os.path.exists(db_path):
-            os.unlink(db_path)
+DAY = repository.DAY_MS
+NOW = 1_800_000_000_000
+GIB = 1024**3
+
+
+def make_reading(ts_ms: int, cpu: float | None = 20.0, *, is_gap: bool = False,
+                 disk_read: float | None = 1000.0) -> Reading:
+    return Reading(
+        ts_ms=ts_ms, interval_ms=1000, cpu_percent=cpu, mem_total_bytes=16 * GIB,
+        mem_used_bytes=8 * GIB, mem_available_bytes=8 * GIB, swap_used_bytes=0,
+        disk_read_bps=disk_read, disk_write_bps=0.0, disk_space_used_bytes=GIB,
+        disk_space_total_bytes=4 * GIB, net_sent_bps=1.5, net_recv_bps=2.5, is_gap=is_gap,
+        availability={"cpu": "ok", "disk_io": "unsupported"}, errors=[],
+    )
+
+
+@pytest.fixture
+def con(tmp_path):
+    connection = connect(tmp_path / "t.db")
+    yield connection
+    connection.close()
+
+
+def add_event(con, *, metric="cpu", rule="static_threshold", started=NOW, peak=90.0) -> int:
+    return repository.insert_event(
+        con, rule=rule, metric=metric, severity="warning", started_at_ms=started,
+        peak_value=peak, threshold_value=85.0, sample_count=1, detail={"rule": rule},
+    )
+
+
+# --------------------------------------------------------------------------- schema
+
+
+def test_schema_created_with_version_and_wal(con) -> None:
+    assert quick_check(con) == []
+    assert con.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+    assert con.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
+
+
+def test_init_is_idempotent(tmp_path) -> None:
+    for _ in range(3):
+        connect(tmp_path / "t.db").close()
+    assert quick_check(connect(tmp_path / "t.db")) == []
+
+
+def test_migrates_prototype_schema_and_keeps_samples(tmp_path) -> None:
+    path = tmp_path / "old.db"
+    old = sqlite3.connect(path)
+    old.executescript(
+        """
+        CREATE TABLE runs (run_id INTEGER PRIMARY KEY, started_at_ms INTEGER);
+        CREATE TABLE episodes (episode_id INTEGER PRIMARY KEY, rule TEXT);
+        CREATE TABLE samples (ts_ms INTEGER PRIMARY KEY, interval_ms INTEGER NOT NULL,
+            cpu_percent REAL, mem_total_bytes INTEGER, mem_used_bytes INTEGER,
+            mem_available_bytes INTEGER, swap_used_bytes INTEGER, disk_read_bps REAL,
+            disk_write_bps REAL, disk_space_used_bytes INTEGER, disk_space_total_bytes INTEGER,
+            net_sent_bps REAL, net_recv_bps REAL, is_gap INTEGER NOT NULL DEFAULT 0,
+            availability_text TEXT NOT NULL DEFAULT '{}');
+        INSERT INTO samples (ts_ms, interval_ms, cpu_percent, availability_text)
+            VALUES (1, 5000, 12.0, '{''cpu'': ''ok''}');
+        PRAGMA user_version = 1;
+        """
+    )
+    old.close()
+    con = connect(path)
+    tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert {"samples", "anomaly_events", "collector_runs"} <= tables
+    assert not {"runs", "episodes"} & tables
+    latest = repository.latest_sample(con)
+    assert latest["cpu_percent"] == 12.0
+    assert latest["availability"] == {"cpu": "ok"}  # prototype rows stored a Python repr
+
+
+# --------------------------------------------------------------------------- samples
+
+
+def test_sample_roundtrip_with_derived_percentages(con) -> None:
+    repository.insert_sample(con, make_reading(NOW, cpu=33.333))
+    con.commit()
+    s = repository.latest_sample(con)
+    assert s["cpu_percent"] == 33.3
+    assert s["mem_percent"] == 50.0
+    assert s["disk_space_percent"] == 25.0
+    assert s["availability"] == {"cpu": "ok", "disk_io": "unsupported"}
+    assert s["ts_iso"].endswith("Z")
+
+
+def test_duplicate_timestamp_is_an_integrity_error(con) -> None:
+    repository.insert_sample(con, make_reading(NOW))
+    with pytest.raises(sqlite3.IntegrityError):
+        repository.insert_sample(con, make_reading(NOW))
+
+
+def test_series_buckets_average_and_keep_null_and_gaps(con) -> None:
+    for i, cpu in enumerate([10.0, 20.0, None, 40.0]):
+        repository.insert_sample(con, make_reading(NOW + i * 1000, cpu, is_gap=(i == 3),
+                                                   disk_read=None))
+    con.commit()
+    points = repository.series(con, from_ms=NOW, to_ms=NOW + 4000, bucket_ms=2000)
+    assert [p["ts_ms"] for p in points] == [NOW, NOW + 2000]
+    assert points[0]["cpu_percent"] == 15.0 and points[0]["sample_count"] == 2
+    assert points[1]["cpu_percent"] == 40.0  # AVG ignores NULL
+    assert points[1]["any_gap"] is True and points[0]["any_gap"] is False
+    assert points[0]["disk_read_bps"] is None  # never a fake zero
+    assert points[0]["mem_percent"] == 50.0
+
+
+@pytest.mark.parametrize("range_ms", [60_000, 3_600_000, 86_400_000, 7 * DAY])
+def test_bucket_choice_bounds(range_ms) -> None:
+    bucket = repository.choose_bucket_ms(0, range_ms, interval_ms=5000, max_points=1200,
+                                         requested=None)
+    assert bucket >= 5000
+    assert range_ms / bucket <= 1200
+    tiny = repository.choose_bucket_ms(0, range_ms, interval_ms=5000, max_points=1200,
+                                       requested=1)
+    assert tiny >= 5000 and range_ms / tiny <= 1200
+
+
+# --------------------------------------------------------------------------- events and runs
+
+
+def test_only_one_open_episode_per_rule_and_metric(con) -> None:
+    add_event(con)
+    add_event(con, rule="zscore")  # a different rule may be open at the same time
+    with pytest.raises(sqlite3.IntegrityError):
+        add_event(con)
+
+
+def test_close_is_guarded_and_idempotent(con) -> None:
+    event_id = add_event(con)
+    kwargs = {"ended_at_ms": NOW + 5000, "end_reason": "cleared", "peak_value": 95.0,
+                  "severity": "critical", "sample_count": 6, "detail": {"close": {}}}
+    assert repository.close_event(con, event_id, **kwargs) == 1
+    assert repository.close_event(con, event_id, **kwargs) == 0
+    event = repository.get_event(con, event_id)
+    assert event["duration_ms"] == 5000 and event["severity"] == "critical"
+    assert event["detail"] == {"close": {}}
+
+
+def test_list_events_overlap_and_status_filters(con) -> None:
+    old = add_event(con, started=NOW - 10 * 60_000)
+    repository.close_event(con, old, ended_at_ms=NOW - 9 * 60_000, end_reason="cleared",
+                           peak_value=90.0, severity="warning", sample_count=1, detail={})
+    add_event(con, metric="memory", started=NOW - 60_000)
+    events = repository.list_events(con, from_ms=NOW - 5 * 60_000, to_ms=NOW)
+    assert [e["metric"] for e in events] == ["memory"]  # the old one ended before the window
+    assert repository.list_events(con, from_ms=0, to_ms=NOW, status="closed")[0]["id"] == old
+    assert len(repository.list_events(con, from_ms=0, to_ms=NOW, metric="cpu")) == 1
+    assert "detail" not in events[0]
+
+
+def test_repair_orphans_closes_at_last_sample_never_before_start(con) -> None:
+    repository.insert_sample(con, make_reading(NOW))
+    con.commit()
+    run_id = repository.open_run(con, started_at_ms=NOW - 1000, host="h", platform="p",
+                                 python_version="3", psutil_version="7", app_version="0",
+                                 sample_interval_ms=1000)
+    late = add_event(con, started=NOW + 60_000)  # its samples were never written
+    assert repository.repair_orphans(con) == (1, 1)
+    assert repository.current_run(con) is None
+    event = repository.get_event(con, late)
+    assert event["end_reason"] == "shutdown_unknown"
+    assert event["ended_at_ms"] == NOW + 60_000
+    row = con.execute("SELECT ended_at_ms, exit_reason FROM collector_runs WHERE id = ?",
+                      (run_id,)).fetchone()
+    assert row == (NOW, "shutdown_unknown")
+
+
+# --------------------------------------------------------------------------- retention / stats
+
+
+def test_prune_respects_retention_and_keeps_open_episodes(con) -> None:
+    repository.insert_sample(con, make_reading(NOW - 8 * DAY))
+    repository.insert_sample(con, make_reading(NOW - 1 * DAY))
+    con.commit()
+    open_old = add_event(con, started=NOW - 100 * DAY)
+    closed_old = add_event(con, metric="memory", started=NOW - 100 * DAY)
+    repository.close_event(con, closed_old, ended_at_ms=NOW - 99 * DAY, end_reason="cleared",
+                           peak_value=1.0, severity="warning", sample_count=1, detail={})
+    args = {"samples_days": 7, "events_days": 90, "runs_days": 90, "now_ms": NOW}
+    assert repository.prune(con, dry_run=True, **args) == {"samples": 1, "events": 1, "runs": 0}
+    assert repository.table_counts(con)["samples"] == 2  # dry run deleted nothing
+    assert repository.prune(con, **args) == {"samples": 1, "events": 1, "runs": 0}
+    assert repository.get_event(con, open_old) is not None
+
+
+def test_prune_zero_days_disables_pruning(con) -> None:
+    repository.insert_sample(con, make_reading(NOW - 365 * DAY))
+    con.commit()
+    result = repository.prune(con, samples_days=0, events_days=0, runs_days=0, now_ms=NOW)
+    assert result == {"samples": 0, "events": 0, "runs": 0}
+
+
+def test_summary_nearest_rank_p95(con) -> None:
+    for i in range(1, 21):
+        repository.insert_sample(con, make_reading(NOW + i * 1000, float(i)))
+    con.commit()
+    summary = repository.summary(con, from_ms=NOW, to_ms=NOW + 30_000)
+    cpu = summary["metrics"]["cpu"]
+    assert (cpu["min"], cpu["max"], cpu["avg"], cpu["p95"]) == (1.0, 20.0, 10.5, 19.0)
+    assert summary["metrics"]["memory"]["avg"] == 50.0
+    assert summary["sample_count"] == 20
+
+
+# --------------------------------------------------------------------------- read-only access
+
+
+def test_readonly_connection_cannot_write(con, tmp_path) -> None:
+    ro = connect_readonly(tmp_path / "t.db")
+    with pytest.raises(sqlite3.Error):
+        ro.execute("DELETE FROM samples")
+    ro.close()
+
+
+def test_readonly_missing_database_is_storage_unavailable(tmp_path) -> None:
+    with pytest.raises(StorageUnavailable):
+        connect_readonly(tmp_path / "missing.db")
+    assert not (tmp_path / "missing.db").exists()  # never silently created

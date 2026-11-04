@@ -10,16 +10,68 @@ labelled explicitly, because a version number that implies working software when
 
 ## [Unreleased]
 
-Nothing implemented yet. Planned work, in order (see `IMPLEMENTATION_PLAN.md`):
+Phases 1–6 implemented and tested (Phase 6 = the two items D-027/D-029 allow: OE-01 and OE-02);
+Phase 7 evidence partly gathered.
 
-- Phase 1 — collection core (`resmon probe`): CPU, memory, disk I/O, disk space, network, with priming, gap and
-  counter-reset handling.
-- Phase 2 — historical storage: SQLite schema v1, collector loop, run records, retention pruning.
-- Phase 3 — anomaly detection: static thresholds + rolling z-score, episode persistence, calibration.
-- Phase 4 — HTTP API: `/health`, `/system`, `/samples`, `/samples/latest`, `/events`, `/events/{id}`, `/summary`.
-- Phase 5 — dashboard: four live charts, KPI tiles, window selector, anomaly bands, degraded states.
-- Phase 6 — optional (gated): top processes, CSV export, per-core CPU, per-interface network.
-- Phase 7 — hardening, acceptance evidence, demo script, documentation sync.
+### Added — OE-01 top processes (Phase 6)
+
+- Opt-in (`--processes` / `api.expose_processes`) process monitor: top 5 by CPU and by RSS every 2 s on its own
+  thread, `GET /api/v1/processes`, and a dashboard panel. Name, PID, CPU, RSS only; no command lines or users.
+- **Event attribution:** when a CPU or memory episode opens, the top 5 processes are stored in
+  `detail.attribution` and shown in the event detail and the events CSV ("which program caused it").
+- Windows backend reads the whole process table with one `NtQuerySystemInformation` call. Measured on the
+  development machine (375 processes): psutil's per-process path cost ~1.5 s CPU per scan (protected processes
+  fall back to a full-table query each), the bulk call ~15 ms. Validated against psutil for 373 processes.
+
+### Added — OE-02 export (Phase 6)
+
+- `resmon db export` (`--from/--to/--last`, `--format csv|json`, `--layout long|wide`,
+  `--dataset samples|events`, `-o`) and `GET /api/v1/export`, with "Download this window" links on the
+  dashboard. Ranges are required and bounded (31 days); `null` is an empty field; rows are streamed.
+
+### Added — licence
+
+- `LICENSE` (MIT, Copyright (c) 2026 Alok Raj and Ansh Shukla).
+
+### Fixed — tests
+
+- Config tests leaked `RESMON_*` environment variables into later tests; they now use `monkeypatch`.
+
+### Added
+
+- **Anomaly detection wired into the collector** (Phase 3): per-(rule, metric) state machine for the static
+  threshold and rolling z-score rules, with P-18 trigger / P-19 clear hysteresis, severity escalation, gap and
+  shutdown handling, z-score seeding from history, and episodes persisted to `anomaly_events` with `detail` JSON.
+  Verified: a 25 s all-core CPU overload produced exactly one critical static episode.
+- **API per `API_SPECIFICATION.md`** (Phase 4): read-only connections, the single error envelope, real host facts on
+  `/system`, live collector counters on `/health`, SQL-bucketed `/samples` (≤ 1200 points), filtered `/events`,
+  `/events/{id}` with `detail`, and `/summary` (min/avg/max/p95) for all six metrics.
+- **Dashboard** (Phase 5): real time-series charts with gap breaks and anomaly bands, KPI tiles, banner, events
+  table with drill-down detail, window statistics, status bar, backoff on disconnect. Chart.js 4.4.7 is vendored
+  under `static/vendor/` so the page works offline.
+- CLI: `collect`, `serve`, `db init|stats|check|prune [--dry-run] [--vacuum]`, global `--db`; `run`/`serve` accept
+  `--host/--port`.
+- `scripts/generate_load.py` for demonstrating CPU, memory, and disk anomalies.
+- Tests for the detector, storage, collector thread, API contract, CLI, processes, and export (137 tests).
+
+### Changed
+
+- **Schema version 2** (DATABASE_DESIGN.md §3 tables `anomaly_events` and `collector_runs`, plus the
+  `samples.availability_text` JSON column used by the live endpoint). Opening a prototype (v1) database drops its
+  `runs`/`episodes` tables, which never held usable data, and keeps `samples`.
+- The server binds `api.host` (default `127.0.0.1`) instead of `0.0.0.0`.
+- Root-level copies of the documentation were removed; `docs/` is the single copy.
+
+### Fixed
+
+- Dashboard charts drew a synthetic min→max line instead of the measured samples; the window selector sent a
+  parameter the API ignored, so every window showed the same data.
+- Runs were never closed and were recorded with placeholder metadata; `/health` always reported `degraded`.
+- `runner.py` / `repository.py` referenced names that were never imported (`Path`, `sqlite3`, `log`, `Any`).
+- The overhead meter measured an empty block; it now measures the collector thread's CPU time per cycle.
+- `probe`/`db stats` printed every byte value in raw bytes instead of binary units.
+- Per-request read connections failed intermittently under FastAPI's threadpool.
+- Removed stray one-off scripts and backup modules (`gen_db*.py`, `fix_db.py`, `db_fixed.py`, …).
 
 ---
 

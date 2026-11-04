@@ -94,7 +94,7 @@ def _reading(
 # Mocked PsutilSource for tests that don't need real psutil
 # ---------------------------------------------------------------------------
 
-class TestPsutilSource:
+class FakeSource:
     """A PsutilSource subclass that returns deterministic values for tests."""
 
     def __init__(self, **overrides):
@@ -153,9 +153,9 @@ def source() -> PsutilSource:
 
 
 @pytest.fixture
-def test_source() -> TestPsutilSource:
+def test_source() -> FakeSource:
     """Provide a deterministic TestPsutilSource for unit tests."""
-    return TestPsutilSource()
+    return FakeSource()
 
 
 @pytest.fixture
@@ -205,7 +205,7 @@ def _readings(count: int, interval_ms: int = 5000) -> list[Reading]:
     from resmon.collector.runner import OverheadMeter, SamplingSession
 
     session = SamplingSession(
-        source=TestPsutilSource(
+        source=FakeSource(
             cpu_percent=15.0,
             mem_total=16_857_817_088,
             mem_used=13_244_854_272,
@@ -248,3 +248,77 @@ def _patch_psutil(monkeypatch: pytest.MonkeyPatch, source: PsutilSource, request
     """
     # By default, don't patch — let tests use real PsutilSource or test_source
     # Only patch if the test explicitly requests it via ``pytest.param(..., marks=pytest.mark.psutil_patch)``
+
+
+# ---------------------------------------------------------------------------
+# Deterministic collector doubles (no real time, no real psutil)
+# ---------------------------------------------------------------------------
+
+BASE_WALL_MS = 1_800_000_000_000
+
+
+class FakeClock:
+    """Monotonic time jumps straight to each deadline, so a 100-tick run takes milliseconds."""
+
+    def __init__(self, wall_ms: int = BASE_WALL_MS) -> None:
+        self.mono_ns = 0
+        self.wall_base = wall_ms
+
+    def monotonic_ns(self) -> int:
+        return self.mono_ns
+
+    def wall_ms(self) -> int:
+        return self.wall_base + self.mono_ns // 1_000_000
+
+    def wait_until(self, deadline_ns: int) -> None:
+        self.mono_ns = max(self.mono_ns, deadline_ns)
+
+
+class ScriptedSource:
+    """CPU follows a script (last value repeats); counters grow at fixed rates per call."""
+
+    def __init__(self, cpu: list[float] | None = None, *, mem_total: int = 16 * 1024**3,
+                 mem_avail: int = 8 * 1024**3, disk_step: int = 1024 * 1024,
+                 net_step: int = 64 * 1024) -> None:
+        self.cpu = list(cpu or [10.0])
+        self.calls = 0
+        self.mem_total = mem_total
+        self.mem_avail = mem_avail
+        self.disk_step = disk_step
+        self.net_step = net_step
+        self._counter = 0
+
+    def prime_cpu(self) -> float:
+        return 0.0
+
+    def cpu_percent(self) -> float:
+        value = self.cpu[min(self.calls, len(self.cpu) - 1)]
+        self.calls += 1
+        self._counter += 1
+        return value
+
+    def memory(self) -> tuple[int, int, int]:
+        return self.mem_total, self.mem_total - self.mem_avail, self.mem_avail
+
+    def swap_used(self) -> int:
+        return 0
+
+    def disk_io(self) -> tuple[int, int]:
+        return self._counter * self.disk_step, self._counter * self.disk_step
+
+    def disk_usage(self, path: str) -> tuple[int, int]:
+        return 100 * 1024**3, 400 * 1024**3
+
+    def net_io(self) -> tuple[int, int]:
+        return self._counter * self.net_step, self._counter * self.net_step
+
+
+def make_config(tmp_path, **overrides: Any):
+    """A Config whose database and log live under ``tmp_path``."""
+    cli = {
+        "storage.path": str(tmp_path / "resmon.db"),
+        "logging.path": str(tmp_path / "resmon.log"),
+        **overrides,
+    }
+    cfg, _ = load_config(tmp_path / "absent.toml", cli, environ={})
+    return cfg
