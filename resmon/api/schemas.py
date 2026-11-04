@@ -62,4 +62,11 @@ def sample_payload(reading: Reading) -> dict[str, Any]:
         "net_sent_bps": reading.net_sent_bps,
         "net_recv_bps": reading.net_recv_bps,
         "availability": dict(reading.availability),
+        "cpu_per_core": None if reading.cpu_per_core is None
+        else [round(v, 1) for v in reading.cpu_per_core],
+        "ctx_switches_ps": reading.ctx_switches_ps,
+        "interrupts_ps": reading.interrupts_ps,
+        "soft_interrupts_ps": reading.soft_interrupts_ps,
+        "syscalls_ps": reading.syscalls_ps,
+        "process_count": reading.process_count,
     }

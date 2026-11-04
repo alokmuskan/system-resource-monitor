@@ -27,7 +27,9 @@ RULES: tuple[str, ...] = ("static_threshold", "zscore")
 _SAMPLE_COLUMNS = (
     "ts_ms, interval_ms, is_gap, cpu_percent, mem_total_bytes, mem_used_bytes, "
     "mem_available_bytes, swap_used_bytes, disk_read_bps, disk_write_bps, "
-    "disk_space_used_bytes, disk_space_total_bytes, net_sent_bps, net_recv_bps, availability_text"
+    "disk_space_used_bytes, disk_space_total_bytes, net_sent_bps, net_recv_bps, availability_text, "
+    "cpu_per_core, ctx_switches_ps, interrupts_ps, soft_interrupts_ps, syscalls_ps, "
+    "process_count"
 )
 
 
@@ -62,8 +64,9 @@ def insert_sample(con: sqlite3.Connection, reading: Reading) -> None:
             ts_ms, interval_ms, cpu_percent, mem_total_bytes, mem_used_bytes,
             mem_available_bytes, swap_used_bytes, disk_read_bps, disk_write_bps,
             disk_space_used_bytes, disk_space_total_bytes, net_sent_bps, net_recv_bps,
-            is_gap, availability_text)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            is_gap, availability_text, cpu_per_core, ctx_switches_ps, interrupts_ps,
+            soft_interrupts_ps, syscalls_ps, process_count)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             reading.ts_ms,
@@ -81,13 +84,20 @@ def insert_sample(con: sqlite3.Connection, reading: Reading) -> None:
             reading.net_recv_bps,
             1 if reading.is_gap else 0,
             json.dumps(dict(reading.availability), separators=(",", ":")),
+            encode_cores(reading.cpu_per_core),
+            reading.ctx_switches_ps,
+            reading.interrupts_ps,
+            reading.soft_interrupts_ps,
+            reading.syscalls_ps,
+            reading.process_count,
         ),
     )
 
 
 def _sample_from_row(row: tuple[Any, ...]) -> dict[str, Any]:
     (ts_ms, interval_ms, is_gap, cpu, mem_total, mem_used, mem_avail, swap_used, disk_read,
-     disk_write, space_used, space_total, net_sent, net_recv, avail_text) = row
+     disk_write, space_used, space_total, net_sent, net_recv, avail_text, cores_blob, ctx, intr,
+     soft, sysc, processes) = row
     return {
         "ts_ms": ts_ms,
         "ts_iso": iso_from_ms(ts_ms),
@@ -107,7 +117,29 @@ def _sample_from_row(row: tuple[Any, ...]) -> dict[str, Any]:
         "net_sent_bps": net_sent,
         "net_recv_bps": net_recv,
         "availability": _parse_availability(avail_text),
+        "cpu_per_core": decode_cores(cores_blob),
+        "ctx_switches_ps": ctx,
+        "interrupts_ps": intr,
+        "soft_interrupts_ps": soft,
+        "syscalls_ps": sysc,
+        "process_count": processes,
     }
+
+
+def encode_cores(values: tuple[float, ...] | list[float] | None) -> bytes | None:
+    """Per-core CPU as one unsigned byte per logical CPU (whole percent, 0-100).
+
+    Measured (docs/evidence/measurements.md): JSON text cost ~70 B/row on 12 cores and pushed
+    7 days at 1 s past the 150 MiB budget of NFR-06; 12 bytes keeps it inside, and 1 % resolution
+    is finer than any heatmap cell can show.
+    """
+    if values is None:
+        return None
+    return bytes(min(100, max(0, round(v))) for v in values)
+
+
+def decode_cores(blob: bytes | None) -> list[float] | None:
+    return None if not blob else [float(b) for b in blob]
 
 
 def latest_sample(con: sqlite3.Connection) -> dict[str, Any] | None:
@@ -145,7 +177,9 @@ def series(
         SELECT (ts_ms / :bucket) * :bucket AS bucket_start,
                AVG(cpu_percent), AVG(mem_total_bytes), AVG(mem_used_bytes),
                AVG(mem_available_bytes), AVG(disk_read_bps), AVG(disk_write_bps),
-               AVG(net_sent_bps), AVG(net_recv_bps), MAX(is_gap), COUNT(*)
+               AVG(net_sent_bps), AVG(net_recv_bps), MAX(is_gap), COUNT(*),
+               AVG(ctx_switches_ps), AVG(interrupts_ps), AVG(soft_interrupts_ps),
+               AVG(syscalls_ps), AVG(process_count)
           FROM samples
          WHERE ts_ms BETWEEN :from_ms AND :to_ms
          GROUP BY bucket_start
@@ -155,7 +189,7 @@ def series(
     ).fetchall()
     points: list[dict[str, Any]] = []
     for (start, cpu, mem_total, mem_used, mem_avail, disk_read, disk_write, net_sent, net_recv,
-         any_gap, count) in rows:
+         any_gap, count, ctx, intr, soft, sysc, processes) in rows:
         mem_total_i = None if mem_total is None else round(mem_total)
         mem_avail_i = None if mem_avail is None else round(mem_avail)
         points.append(
@@ -173,9 +207,59 @@ def series(
                 "disk_write_bps": disk_write,
                 "net_sent_bps": net_sent,
                 "net_recv_bps": net_recv,
+                "ctx_switches_ps": ctx,
+                "interrupts_ps": intr,
+                "soft_interrupts_ps": soft,
+                "syscalls_ps": sysc,
+                "process_count": None if processes is None else round(processes),
             }
         )
     return points
+
+
+def core_heatmap(
+    con: sqlite3.Connection, *, from_ms: int, to_ms: int, columns: int = 120
+) -> dict[str, Any]:
+    """Per-core CPU over a range as a ``cores x columns`` matrix of bucket averages.
+
+    The per-core vector is stored as a byte string, so it cannot be averaged in SQL; rows are streamed
+    and averaged here. ``None`` cells mean no sample in that bucket (drawn empty, never as 0 %).
+    """
+    span = max(1, to_ms - from_ms)
+    bucket = max(1, math.ceil(span / columns))
+    sums: dict[int, list[float]] = {}
+    counts: dict[int, int] = {}
+    cores = 0
+    cur = con.execute(
+        "SELECT ts_ms, cpu_per_core FROM samples WHERE ts_ms BETWEEN ? AND ? "
+        "AND cpu_per_core IS NOT NULL ORDER BY ts_ms",
+        (from_ms, to_ms),
+    )
+    for ts_ms, blob in cur:
+        values = decode_cores(blob)
+        if not values:
+            continue
+        cores = max(cores, len(values))
+        index = min(columns - 1, (ts_ms - from_ms) // bucket)
+        acc = sums.setdefault(index, [0.0] * len(values))
+        if len(acc) < len(values):
+            acc.extend([0.0] * (len(values) - len(acc)))
+        for i, v in enumerate(values):
+            acc[i] += v
+        counts[index] = counts.get(index, 0) + 1
+    matrix: list[list[float | None]] = [[None] * columns for _ in range(cores)]
+    for index, acc in sums.items():
+        for core in range(min(cores, len(acc))):
+            matrix[core][index] = round(acc[core] / counts[index], 1)
+    return {
+        "from_ms": from_ms,
+        "to_ms": to_ms,
+        "bucket_ms": bucket,
+        "columns": columns,
+        "cores": cores,
+        "matrix": matrix,
+        "column_samples": [counts.get(i, 0) for i in range(columns)],
+    }
 
 
 def recent_metric_rows(con: sqlite3.Connection, limit: int) -> list[dict[str, Any]]:

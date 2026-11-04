@@ -39,6 +39,11 @@ EXPORT_METRICS: tuple[tuple[str, str], ...] = (
     ("disk_space_percent", "percent"),
     ("net_sent_bps", "bytes_per_second"),
     ("net_recv_bps", "bytes_per_second"),
+    ("ctx_switches_ps", "per_second"),
+    ("interrupts_ps", "per_second"),
+    ("soft_interrupts_ps", "per_second"),
+    ("syscalls_ps", "per_second"),
+    ("process_count", "count"),
 )
 WIDE_HEADER = ["timestamp", "ts_ms", "interval_ms", "is_gap", *(m for m, _ in EXPORT_METRICS)]
 LONG_HEADER = ["timestamp", "ts_ms", "is_gap", "metric", "value", "unit"]

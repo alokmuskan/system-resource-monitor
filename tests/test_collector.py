@@ -99,3 +99,22 @@ def test_unwritable_database_reports_failure(tmp_path) -> None:
     loop.join(timeout=10)
     assert loop.error is not None
     assert loop.status.state == "failed"
+
+
+def _restart(cfg, wall_ms: int) -> None:
+    loop = SamplingLoop(cfg, source=ScriptedSource([10.0]), clock=FakeClock(wall_ms=wall_ms),
+                        max_ticks=2, now_ms=lambda: 1_800_000_000_000)
+    loop.start()
+    loop.join(timeout=30)
+
+
+def test_restart_after_long_stop_marks_a_gap_row(tmp_path) -> None:
+    """AC-07: stop longer than gap_factor x interval, restart -> is_gap row, NULL rates."""
+    cfg = make_config(tmp_path, **{"collector.interval_ms": 1000})
+    _restart(cfg, 1_800_000_000_000)            # rows at +1 s, +2 s
+    _restart(cfg, 1_800_000_000_000 + 60_000)   # resumes a minute later
+    _restart(cfg, 1_800_000_000_000 + 63_500)   # quick restart: 1.5 s after the last row
+    con = connect(cfg.storage.path)
+    rows = con.execute("SELECT ts_ms, is_gap, disk_read_bps FROM samples ORDER BY ts_ms").fetchall()
+    assert [r[1] for r in rows] == [0, 0, 1, 0, 0, 0]
+    assert rows[2][2] is None  # the gap row never carries a rate spike

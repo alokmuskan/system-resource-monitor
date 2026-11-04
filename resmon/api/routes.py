@@ -383,3 +383,20 @@ def api_export(
     media = "text/csv; charset=utf-8" if fmt == "csv" else "application/json"
     return StreamingResponse(body(), media_type=media,
                              headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+# --------------------------------------------------------------------------------------
+# 10. GET /api/v1/cores  (per-core CPU heatmap)
+# --------------------------------------------------------------------------------------
+
+
+@router.get("/cores")
+def api_cores(
+    con: ReadConnection,
+    from_ms: int | None = Query(default=None, alias="from", ge=0),
+    to_ms: int | None = Query(default=None, alias="to", ge=0),
+    columns: int = Query(default=120, ge=10, le=400),
+) -> dict[str, Any]:
+    """Per-logical-core CPU % as a ``cores x columns`` matrix of bucket averages."""
+    from_v, to_v = _range(from_ms, to_ms, WINDOWS_MS["5m"])
+    return repository.core_heatmap(con, from_ms=from_v, to_ms=to_v, columns=columns)

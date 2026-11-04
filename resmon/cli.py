@@ -196,7 +196,7 @@ def _start_processes(config: Config, write_err: Callable[[str], None]) -> Proces
 
 def _start_collector(config: Config, *, source: object | None, clock: object | None,
                      write_err: Callable[[str], None], max_ticks: int | None = None,
-                     processes: ProcessMonitor | None = None) -> SamplingLoop | None:
+                     processes: ProcessMonitor | None = None) -> SamplingLoop | int:
     loop = SamplingLoop(config, source=source, clock=clock, max_ticks=max_ticks,  # type: ignore[arg-type]
                         processes=processes)
     loop.start()
@@ -204,7 +204,7 @@ def _start_collector(config: Config, *, source: object | None, clock: object | N
     if loop.error is not None:
         write_err(f"error: collector failed to start: {loop.error}")
         loop.join(timeout=5)
-        return None
+        return getattr(loop.error, "exit_code", 1)
     write_err(
         f"collector running: interval={config.collector.interval_ms} ms, "
         f"db={config.storage.path}, run_id={loop.status.run_id}"
@@ -249,10 +249,10 @@ def cmd_run(args: argparse.Namespace, config: Config, *, write_err: Callable[[st
     processes = _start_processes(config, write_err)
     loop = _start_collector(config, source=source, clock=clock, write_err=write_err,
                             processes=processes)
-    if loop is None:
+    if isinstance(loop, int):
         if processes is not None:
             processes.stop()
-        return 1
+        return loop
     try:
         server_rc = _serve(config, loop.status, write_err, processes)
     finally:
@@ -269,8 +269,8 @@ def cmd_collect(args: argparse.Namespace, config: Config, *, write_err: Callable
     loop = _start_collector(config, source=source, clock=clock, write_err=write_err,
                             max_ticks=getattr(args, "count", None), processes=processes)
     try:
-        if loop is None:
-            return 1
+        if isinstance(loop, int):
+            return loop
         write_err("press Ctrl+C to stop")
         try:
             while loop.is_alive():
@@ -442,6 +442,66 @@ def _db_export(args: argparse.Namespace, db_path: str, *, write: Callable[[str],
     return 0
 
 
+def cmd_calibrate(args: argparse.Namespace, config: Config, *, write: Callable[[str], None],
+                  write_err: Callable[[str], None]) -> int:
+    """Suggest thresholds from recorded normal use, with replayed evidence (ANOMALY §9 step 7)."""
+    import time
+
+    from resmon import export
+    from resmon.calibrate import calibrate, toml_snippet
+    from resmon.storage.db import StorageUnavailable, connect_readonly
+
+    now = int(time.time() * 1000)
+    try:
+        from_ms = export.parse_time(f"-{args.window}", now_ms=now)
+    except export.ExportError as exc:
+        write_err(f"error: {exc}")
+        return 2
+    try:
+        con = connect_readonly(config.storage.path)
+    except StorageUnavailable as exc:
+        write_err(f"error: {exc}")
+        return 1
+    try:
+        results, rows = calibrate(con, config, from_ms=from_ms, to_ms=now)
+    finally:
+        con.close()
+    if rows < config.anomaly.zscore.min_samples:
+        write_err(f"error: only {rows} samples in the last {args.window}; record at least "
+                  f"{config.anomaly.zscore.min_samples} samples of normal use first "
+                  "(run 'resmon run' idle for ~30 min)")
+        return 1
+
+    def fmt(metric: str, value: float | None) -> str:
+        if value is None:
+            return "-"
+        return f"{value:.1f} %" if metric in ("cpu", "memory") else _fmt_rate(value)
+
+    write(f"calibration over the last {args.window}: {rows} samples (treated as normal use)")
+    write(f"{'metric':<11}{'p50':>12}{'p95':>12}{'p99':>12}{'max':>12}"
+          f"{'current':>13}{'suggested':>13}  episodes now -> suggested")
+    for r in results:
+        write(f"{r.metric:<11}{fmt(r.metric, r.p50):>12}{fmt(r.metric, r.p95):>12}"
+              f"{fmt(r.metric, r.p99):>12}{fmt(r.metric, r.maximum):>12}"
+              f"{fmt(r.metric, r.current):>13}{fmt(r.metric, r.suggested):>13}"
+              f"  {r.episodes_current} -> {r.episodes_suggested}")
+        if r.note:
+            write(f"{'':<11}note: {r.note}")
+    snippet = toml_snippet(results)
+    if args.write:
+        target = Path(args.write)
+        if target.exists():
+            write_err(f"error: {target} exists; not overwriting. Paste this into it instead:")
+            write(snippet)
+            return 1
+        target.write_text(snippet, encoding="utf-8")
+        write(f"wrote {target}; restart resmon to apply")
+    else:
+        write("\nconfig.toml snippet (use --write config.toml to create the file):\n")
+        write(snippet)
+    return 0
+
+
 # --------------------------------------------------------------------------------------
 # Parser and entry point
 # --------------------------------------------------------------------------------------
@@ -480,6 +540,12 @@ def build_parser() -> argparse.ArgumentParser:
     for command in (run, serve):
         command.add_argument("--host", default=None, help="override api.host")
         command.add_argument("--port", type=int, default=None, help="override api.port")
+
+    cal = sub.add_parser("calibrate", help="suggest thresholds from recorded normal use")
+    cal.add_argument("--window", default="30m", metavar="SPAN",
+                     help="history to treat as normal use, e.g. 30m, 2h, 1d (default 30m)")
+    cal.add_argument("--write", metavar="PATH",
+                     help="create this config file with the suggestion (never overwrites)")
 
     db = sub.add_parser("db", help="database maintenance")
     db_sub = db.add_subparsers(dest="db_command", required=True)
@@ -541,6 +607,8 @@ def main(
                          source=source)
     if args.command == "db":
         return cmd_db(args, config, write=write, write_err=write_err)
+    if args.command == "calibrate":
+        return cmd_calibrate(args, config, write=write, write_err=write_err)
     if args.command == "run":
         return cmd_run(args, config, write_err=write_err, clock=clock, source=source)
     if args.command == "collect":

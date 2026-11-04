@@ -41,7 +41,7 @@ mobile-native layout, i18n. A course demo does not need them, and each would com
 ├──────────────────┬──────────────────┬──────────────────┬──────────────────────────────────┤
 │ CPU              │ Memory           │ Disk space       │ Network (current)                │  KPI tiles
 │ 57.5 %           │ 57.7 %           │ 39.4 %           │ ↓ 1.13 MiB/s  ↑ 47 KiB/s         │
-│ ▁▂▅▇▅▂▁ sparkline│ 9.1 / 15.9 GiB   │ 187.4 / 476.0 GiB│ all interfaces (incl. loopback)  │
+│ ▁▂▅▇▅▂▁ sparkline│ 9.1 / 15.9 GiB   │ 187.4 / 476.0 GiB│ all interfaces (as reported)     │
 ├──────────────────┴──────────────────┴──────────────────┴──────────────────────────────────┤
 │ CPU utilization (%)                                                    [0–100 fixed axis] │
 │  ┌────────────────────────────────────────────────────────────────────────────────────┐  │
@@ -95,7 +95,7 @@ control of buttons, not a dropdown, so the current range is always visible on a 
 | CPU | `cpu_percent` as `57.5 %` | 60-sample sparkline (from the current series) | Value text colour shifts to warning/critical when a matching open episode exists |
 | Memory | `mem_percent` as `57.7 %` | `mem_used_bytes / mem_total_bytes` in GiB | Thin occupancy bar |
 | Disk space | `disk_space_percent` as `39.4 %` | `used / total` in GiB | Occupancy bar; bar turns amber at ≥ 85 %, red at ≥ 95 % (display-only thresholds, **not** anomaly rules) |
-| Network | `net_recv_bps` "↓" and `net_sent_bps` "↑" | "all interfaces (incl. loopback)" caption | No chart sparkline (two series in a tiny space is unreadable) |
+| Network | `net_recv_bps` "↓" and `net_sent_bps` "↑" | "all interfaces as reported by the OS" caption (L-04) | No chart sparkline (two series in a tiny space is unreadable) |
 
 Rules:
 

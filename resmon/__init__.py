@@ -1,8 +1,8 @@
 """Real-Time System Resource Monitoring and Performance Visualization.
 
-Phase 1 delivers the collection core (``resmon probe``). Historical storage arrives in Phase 2,
-the anomaly detector in Phase 3, the HTTP API in Phase 4 and the dashboard in Phase 5
-(``IMPLEMENTATION_PLAN.md``).
+Packages: ``collector`` (psutil -> readings, cadence, process table), ``anomaly`` (threshold and
+z-score episodes), ``storage`` (SQLite schema and every query), ``api`` (read-only HTTP API and the
+dashboard). Entry point: ``python -m resmon`` (``cli.py``). See ``README.md`` and ``docs/``.
 """
 
-__version__ = "0.1.0"
+__version__ = "1.0.0"

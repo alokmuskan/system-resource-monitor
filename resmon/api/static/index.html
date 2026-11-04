@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="auto">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -28,8 +28,19 @@
         </select>
       </label>
       <span id="live" class="live" role="status"><span class="dot"></span><span class="text">connecting…</span></span>
+      <div class="tools" role="group" aria-label="Display options">
+        <button type="button" id="theme-btn" class="tool" title="Theme: follows the system">◐ Auto</button>
+        <button type="button" id="notify-btn" class="tool" aria-pressed="false"
+                title="Desktop notification when an anomaly opens (browser only, nothing leaves this machine)">🔔 Alerts off</button>
+        <button type="button" id="print-btn" class="tool" title="Print or save this window as a PDF report">⎙ Report</button>
+      </div>
     </div>
   </header>
+
+  <div class="print-header" aria-hidden="true">
+    <strong>System Resource Monitor — report</strong>
+    <span id="print-meta"></span>
+  </div>
 
   <div id="banner" class="banner" hidden role="alert">
     <span id="banner-text"></span>
@@ -60,7 +71,7 @@
       <article class="tile" id="tile-net">
         <h2>Network (current)</h2>
         <div class="value net" data-field="value">—</div>
-        <div class="sub muted" data-field="sub">all interfaces (incl. loopback)</div>
+        <div class="sub muted" data-field="sub" title="Every adapter the OS reports, including VPN and virtual adapters. Windows does not count loopback (localhost) traffic.">all interfaces, as reported by the OS</div>
         <div class="sub muted" data-field="disk">disk I/O —</div>
       </article>
     </section>
@@ -83,7 +94,24 @@
       <figure class="panel" aria-labelledby="net-title">
         <figcaption><h2 id="net-title">Network throughput (MiB/s)</h2><span class="latest" id="net-latest"></span></figcaption>
         <div class="chart-box"><canvas id="chart-net" aria-label="Network receive and send throughput"></canvas><div class="placeholder" hidden></div></div>
-        <p class="caption muted">Received solid, sent dashed. All interfaces, including loopback and virtual adapters.</p>
+        <p class="caption muted">Received solid, sent dashed. All adapters the OS reports, including VPN/virtual ones; Windows does not count loopback (localhost) traffic.</p>
+      </figure>
+      <figure class="panel" aria-labelledby="kernel-title">
+        <figcaption><h2 id="kernel-title">Kernel activity (events/s)</h2><span class="latest" id="kernel-latest"></span></figcaption>
+        <div class="chart-box"><canvas id="chart-kernel" aria-label="Context switches, interrupts and system calls per second"></canvas><div class="placeholder" hidden></div></div>
+        <p class="caption muted">How often the scheduler switches threads, devices interrupt the CPU, and programs call into the kernel.
+          Values the OS does not report (soft interrupts on Windows, system calls on Linux) are left out, not drawn as 0.</p>
+      </figure>
+      <figure class="panel" aria-labelledby="cores-title">
+        <figcaption><h2 id="cores-title">Per-core CPU (%)</h2><span class="latest" id="cores-latest"></span></figcaption>
+        <div class="heatmap-box" id="heatmap-box">
+          <canvas id="heatmap" aria-label="Utilization of each logical CPU over the selected window"></canvas>
+          <div id="heatmap-tip" class="heatmap-tip" hidden></div>
+          <div class="placeholder" hidden></div>
+        </div>
+        <div class="heat-legend" aria-hidden="true"><span>0 %</span><span class="heat-scale"></span><span>100 %</span></div>
+        <p class="caption muted">One row per logical CPU; stronger colour = busier. Shows how the scheduler spreads work — or how one
+          single-threaded program keeps a single core busy while the total looks low.</p>
       </figure>
     </section>
 

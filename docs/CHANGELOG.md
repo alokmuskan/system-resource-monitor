@@ -10,8 +10,57 @@ labelled explicitly, because a version number that implies working software when
 
 ## [Unreleased]
 
-Phases 1–6 implemented and tested (Phase 6 = the two items D-027/D-029 allow: OE-01 and OE-02);
-Phase 7 evidence partly gathered.
+Nothing yet.
+
+---
+
+## [1.0.0] — 2026-11-04
+
+**First working release.** All seven phases complete; every acceptance criterion has recorded evidence
+(`docs/TESTING_PLAN.md` §6, `docs/evidence/measurements.md`). Threshold calibration on the demo machine
+(D-014) is the one remaining owner step.
+
+### Added — v1.0 features beyond Phase 6 (D-032)
+
+- **Kernel activity metrics** (D-031): context switches/s, interrupts/s, soft interrupts/s, system calls/s and
+  process count per sample; values a platform does not provide are `NULL`, not 0. Dashboard chart + CPU tile.
+- **Per-core CPU heatmap**: one row per logical CPU over the window (`GET /api/v1/cores`), stored as one byte per
+  core; shows core parking / SMT preference and single-thread hot spots.
+- **`resmon calibrate`**: suggests thresholds from recorded normal use and replays that history through the real
+  detector to show episodes raised by current vs. suggested limits; `--write` never overwrites a config.
+- **Dashboard**: threshold reference lines on every chart; light / dark / auto theme toggle; opt-in browser
+  notifications for newly opened anomalies (local Notification API, nothing leaves the machine); printable
+  report layout ("⎙ Report" → print / save as PDF); host uptime in the header.
+- `generate_load.py net` with `--via testnet` (UDP to RFC 5737 TEST-NET-1) because Windows does not count loopback.
+- **Phase 7 tooling**: `scripts/measure.py` records every NFR as a measured number; `docs/DEMO.md` is a
+  5-minute demo script a stranger can follow.
+
+### Changed
+
+- Schema version 3: kernel-activity columns added with `ALTER TABLE`; earlier rows keep `NULL`.
+- Per-core CPU storage changed from JSON text to one byte per core after measurement showed JSON pushed the
+  1 s, 7-day database to 159 MiB (budget 150); now 126 MiB.
+- A restart after downtime longer than the gap threshold writes a gap row (AC-07, D-034).
+- Network captions no longer claim loopback is included (it is not on Windows 11, D-033).
+
+### Fixed
+
+- L-04 in the specification claimed (as "verified") that Windows counts loopback traffic; measured false and
+  corrected in six documents and the dashboard.
+- Tests leaked SQLite connections (ResourceWarnings); an autouse fixture now closes them.
+
+### Measured (excerpt — full table in `docs/evidence/measurements.md`)
+
+- Collector CPU 0.18 % of one core at 5 s (budget 1 %); whole app while polled 0.62 % (budget 2 %).
+- API `/samples` 1-hour window p95 84 ms (budget 150 ms); first sample 5.86 s at 5 s (budget 6 s).
+- Disk-write accuracy +0.6 %, network-sent accuracy +0.3 % (budget ±10 %).
+- Hard kill: integrity ok, no committed row lost, run repaired, gap row after restart.
+
+---
+
+## [0.2.0] — 2026-11-04 (development snapshot, not tagged)
+
+Phases 1–6 implemented and tested (Phase 6 = the two items D-027/D-029 allow: OE-01 and OE-02).
 
 ### Added — OE-01 top processes (Phase 6)
 
@@ -52,7 +101,8 @@ Phase 7 evidence partly gathered.
 - CLI: `collect`, `serve`, `db init|stats|check|prune [--dry-run] [--vacuum]`, global `--db`; `run`/`serve` accept
   `--host/--port`.
 - `scripts/generate_load.py` for demonstrating CPU, memory, and disk anomalies.
-- Tests for the detector, storage, collector thread, API contract, CLI, processes, and export (137 tests).
+- Tests for the detector, storage, collector thread, API contract, CLI, processes, and export (137 tests;
+  150 in 1.0.0).
 
 ### Changed
 

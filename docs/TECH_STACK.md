@@ -274,7 +274,7 @@ that stdlib code already does here, and each would blur what the report is actua
 | CPU / RAM / swap | psutil counters | psutil → `/proc` | psutil |
 | Disk throughput | psutil `PhysicalDriveN` counters (L-03) | psutil → `/proc/diskstats` | **unavailable** (L-06) |
 | Disk space | `disk_usage` per partition | same | same |
-| Network throughput | psutil, includes loopback + virtual NICs (L-04) | psutil → `/proc/net/dev` | psutil |
+| Network throughput | psutil, includes virtual NICs; loopback not counted on Windows 11 (L-04) | psutil → `/proc/net/dev` | psutil |
 | Load average | not used (L-05) | supported | supported |
 | Elevation required | no (system metrics) | no | no |
 | Performance counters used by psutil | PDH / `NtQuerySystemInformation` | `/proc` files | Mach host statistics |

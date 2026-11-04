@@ -106,8 +106,17 @@ concern), authentication endpoints, per-process endpoints (OE-01), export endpoi
 | `disk_read_bps`, `disk_write_bps` | number | yes | Bytes/s across all block devices |
 | `disk_space_used_bytes`, `disk_space_total_bytes` | integer | yes | Occupancy of the monitored path (P-31) |
 | `disk_space_percent` | number | yes | **Derived server-side:** `used / total × 100` |
-| `net_sent_bps`, `net_recv_bps` | number | yes | Bytes/s across all interfaces as reported by the OS (includes loopback and virtual adapters, L-04) |
-| `availability` | object | no | Per-group status: `ok`, `unavailable`, `unsupported`, `access_denied`, `error` |
+| `net_sent_bps`, `net_recv_bps` | number | yes | Bytes/s across all interfaces as reported by the OS (virtual adapters included; loopback is counted on Linux but not on Windows 11, L-04) |
+| `availability` | object | no | Per-group status: `ok`, `unavailable`, `unsupported`, `access_denied`, `error` (groups: `cpu`, `memory`, `disk_io`, `disk_space`, `network`, and from v1.0 `kernel`) |
+| `cpu_per_core` | array of number | yes | v1.0: utilization of each logical CPU, whole percent (stored as one byte per core, D-031) |
+| `ctx_switches_ps`, `interrupts_ps` | number | yes | v1.0: context switches/s and hardware interrupts/s (all CPUs) |
+| `soft_interrupts_ps` | number | yes | v1.0: soft interrupts/s; always `null` on Windows (psutil reports no value there) |
+| `syscalls_ps` | number | yes | v1.0: system calls/s; always `null` on Linux (psutil reports no value there) |
+| `process_count` | integer | yes | v1.0: number of processes at sample time |
+
+The v1.0 fields are additive (§8: no version bump). Rows recorded before v1.0 carry `null` in them.
+`SeriesPoint` (§3.2) carries bucket averages of the four kernel rates and of `process_count`, not
+`cpu_per_core` — the per-core view has its own endpoint (§4.8c).
 
 `mem_percent` and `disk_space_percent` appear only in API responses. They are **never stored**
 (`DATABASE_DESIGN.md` §1), which is why they are flagged as derived here.
@@ -452,6 +461,13 @@ Streams a bounded range as a download. `from` and `to` are **required** (at most
 `400 invalid_range`). `format` = `csv` (default) | `json`; `dataset` = `samples` (default) | `events`;
 `layout` = `long` (default: `timestamp, ts_ms, is_gap, metric, value, unit`) | `wide` (one column per metric).
 Values keep their stored units; `null` is an empty CSV field, never `0`. Same as `resmon db export`.
+
+### 4.8c `GET /api/v1/cores` (v1.0)
+
+Per-logical-core CPU over a range for the heatmap: `from`/`to` as in §4.4 (default last 5 minutes),
+`columns` 10–400 (default 120). Response: `from_ms`, `to_ms`, `bucket_ms`, `columns`, `cores`, `matrix`
+(`cores` rows × `columns` cells of bucket-average percent, `null` where no sample exists — never 0),
+`column_samples` (samples averaged per column).
 
 ### 4.8 Static dashboard assets
 

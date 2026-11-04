@@ -13,6 +13,10 @@ Schema version history (``PRAGMA user_version``):
   keeps ``samples`` (whose columns are compatible).
 * ``2`` — the normative schema of DATABASE_DESIGN.md §3 (``samples``, ``anomaly_events``,
   ``collector_runs``), plus the per-row ``availability_text`` JSON used by the live endpoint.
+* ``3`` — kernel activity columns on ``samples`` (per-core CPU as one byte per core, 0-100 %;
+  context switches/s,
+  interrupts/s, soft interrupts/s, system calls/s, process count), added with ``ALTER TABLE``.
+  Older rows keep ``NULL`` there, which the API and charts show as "no data", never as 0.
 """
 
 from __future__ import annotations
@@ -23,7 +27,17 @@ from pathlib import Path
 
 log = logging.getLogger("resmon.storage.db")
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
+
+# Columns added in v3, as (name, SQL type). Applied with ALTER TABLE when missing.
+SAMPLE_COLUMNS_V3: tuple[tuple[str, str], ...] = (
+    ("cpu_per_core", "BLOB"),  # one byte per logical CPU, 0-100 %
+    ("ctx_switches_ps", "REAL"),
+    ("interrupts_ps", "REAL"),
+    ("soft_interrupts_ps", "REAL"),
+    ("syscalls_ps", "REAL"),
+    ("process_count", "INTEGER"),
+)
 
 _PRAGMAS = (
     "PRAGMA synchronous = NORMAL",
@@ -149,7 +163,11 @@ def init_schema(con: sqlite3.Connection) -> None:
     version = con.execute("PRAGMA user_version").fetchone()[0]
     tables = _tables(con)
     if version == SCHEMA_VERSION and all(name in tables for name in REQUIRED_TABLES):
-        return
+        # Trust the version only if the v3 columns are really there (a pre-release build could
+        # have written version 3 with a different column set).
+        columns = {row[1] for row in con.execute("PRAGMA table_info(samples)")}
+        if all(name in columns for name, _ in SAMPLE_COLUMNS_V3):
+            return
 
     with con:
         # v1 prototype -> v2: drop the two tables that never held usable data.
@@ -168,6 +186,11 @@ def init_schema(con: sqlite3.Connection) -> None:
                 )
         for statement in _DDL:
             con.execute(statement)
+        # v2 -> v3: kernel activity columns (a fresh table gets them here too).
+        columns = {row[1] for row in con.execute("PRAGMA table_info(samples)")}
+        for name, sql_type in SAMPLE_COLUMNS_V3:
+            if name not in columns:
+                con.execute(f"ALTER TABLE samples ADD COLUMN {name} {sql_type}")
         con.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
@@ -184,6 +207,11 @@ def quick_check(con: sqlite3.Connection) -> list[tuple[str, str]]:
     for name in REQUIRED_TABLES:
         if name not in tables:
             issues.append(("missing_table", f"required table '{name}' is missing"))
+    if "samples" in tables:
+        columns = {row[1] for row in con.execute("PRAGMA table_info(samples)")}
+        missing = [name for name, _ in SAMPLE_COLUMNS_V3 if name not in columns]
+        if missing:
+            issues.append(("missing_column", f"samples lacks {', '.join(missing)}; run 'resmon db init'"))
     return issues
 
 

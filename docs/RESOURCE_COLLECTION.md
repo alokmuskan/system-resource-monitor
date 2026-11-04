@@ -169,13 +169,19 @@ If the configured path does not exist (external drive unplugged), the columns ar
 | Meaning | Aggregate bytes sent/received across all interfaces the OS reports, averaged over the interval |
 | Formula | Identical to disk rates: delta of cumulative counters ÷ monotonic `dt_s`, same five guards |
 
-**Interface scope caveat (L-04, verified).** The Windows aggregate includes `Loopback Pseudo-Interface 1`,
-`Bluetooth Network Connection`, VPN adapters, and WSL/Hyper-V virtual adapters. Consequences to state in the
-report and README:
+**Interface scope caveat (L-04, re-measured in v1.0).** The Windows aggregate covers every adapter the OS
+reports — Wi-Fi/Ethernet, `Bluetooth Network Connection`, VPN adapters, and WSL/Hyper-V virtual adapters. The
+original claim that loopback is included was **wrong for Windows 11**: `Loopback Pseudo-Interface 1` is
+listed, but 100 MiB of loopback TCP added 0.01 MiB to the counters (`docs/evidence/measurements.md`, L-04
+row) — Windows short-circuits loopback below the interface statistics. On Linux, `lo` *is* counted.
+Consequences to state in the report and README:
 
-- Localhost traffic (including browser ↔ server polling on loopback) can appear in the numbers. At 4
-  requests/second of ~50 KB, that is ~0.2 MiB/s in the worst case — visible but small; the dashboard therefore
-  notes "all interfaces, including loopback and virtual adapters".
+- On Windows, localhost traffic (including the dashboard's own polling) never appears in the numbers; on
+  Linux it can, at well under 0.1 MiB/s for one dashboard tab. The dashboard says "all interfaces as reported
+  by the OS".
+- A loopback transfer therefore cannot demonstrate or verify the network chart on Windows. The load generator
+  and `scripts/measure.py` send UDP to TEST-NET-1 (`192.0.2.1`, RFC 5737), which leaves through the real
+  adapter and is dropped by the router; measured accuracy of `net_sent_bps`: +0.3 % against the on-wire size.
 - A VPN makes traffic potentially visible twice (once on the physical adapter, once on the tunnel).
 - Filtering to a chosen interface is optional (OE-04), not required, and would still not capture all
   traffic types.

@@ -61,7 +61,7 @@ def test_db_commands_require_existing_database(tmp_path) -> None:
     code, _, err = invoke(tmp_path, "db", "stats")
     assert code == 1 and "not found" in err
     code, out, _ = invoke(tmp_path, "db", "init")
-    assert code == 0 and "schema version 2" in out
+    assert code == 0 and "schema version 3" in out
 
 
 def test_invalid_config_exits_2(tmp_path) -> None:

@@ -321,7 +321,7 @@ recorded in `DECISIONS.md` (closing O-03) — not left as guesses.
 | 2 | `python scripts/generate_load.py --cpu 100 --seconds 60` | Observed CPU %, one episode, correct start/end |
 | 3 | `--memory 1024 --seconds 60` (allocate 1 GiB) | Observed RAM %, duration, episode |
 | 4 | `--disk 512 --seconds 30` (write 512 MiB) | Disk write MiB/s vs. bytes written ÷ seconds (NFR-02 accuracy) |
-| 5 | `--net 50 --seconds 20` (loopback transfer of 50 MiB) | Network MiB/s; note loopback inclusion (L-04) |
+| 5 | `net --mib 50 --seconds 20` (UDP to TEST-NET-1 on Windows, loopback on Linux) | Network MiB/s; loopback is invisible on Windows (L-04) |
 | 6 | Compare with Task Manager / `typeperf` | Any discrepancy > 10 % is investigated before calibration is considered done |
 | 7 | Adjust P-12…P-17 in `config.toml` so a deliberately heavy demo load fires but normal use does not | Final values + rationale in `DECISIONS.md` (D-014) |
 
@@ -334,7 +334,7 @@ either generate load faster (`--disk 512 --seconds 15` ≈ 34 MiB/s) or lower th
 can actually reach. Doing that arithmetic *is* the calibration; discovering it during the demo is risk R-02.
 
 `scripts/generate_load.py` is a **test/demo** utility, not part of the application: it burns CPU in worker
-threads, allocates and touches memory, writes a temporary file, and transfers bytes over loopback. It must
+threads, allocates and touches memory, writes a temporary file, and sends network bytes (TEST-NET-1 UDP or loopback). It must
 stop cleanly on `Ctrl-C` and leave no large files behind.
 
 Expected outcomes to assert (T-ANOM-02/04): exactly **one** episode per injected load (not dozens), opening

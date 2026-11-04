@@ -322,3 +322,25 @@ def make_config(tmp_path, **overrides: Any):
     }
     cfg, _ = load_config(tmp_path / "absent.toml", cli, environ={})
     return cfg
+
+
+@pytest.fixture(autouse=True)
+def _close_test_connections(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
+    """Close every SQLite connection a test opened via ``connect`` (avoids ResourceWarnings).
+
+    Only the test module's own ``connect`` name is wrapped; product code keeps the real function
+    and must close its connections itself, so a leak there would still surface.
+    """
+    from resmon.storage import db as db_module
+
+    opened: list[Any] = []
+    if getattr(request.module, "connect", None) is db_module.connect:
+        def tracked(*args: Any, **kwargs: Any):
+            con = db_module.connect(*args, **kwargs)
+            opened.append(con)
+            return con
+
+        monkeypatch.setattr(request.module, "connect", tracked)
+    yield
+    for con in opened:
+        con.close()

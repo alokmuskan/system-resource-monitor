@@ -12,6 +12,7 @@ RC-13 (clock and psutil are injectable), plus specification §9 edge case E-19.
 from __future__ import annotations
 
 import logging
+import sys
 import time
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -79,6 +80,13 @@ class Snapshot:
     net_recv_bytes: int | None
     availability: dict[str, str] = field(default_factory=lambda: {g: OK for g in METRIC_GROUPS})
     errors: list[str] = field(default_factory=list)
+    # Kernel activity (v1.0): per-core state and cumulative scheduler/interrupt counters.
+    cpu_per_core: tuple[float, ...] | None = None
+    ctx_switches: int | None = None
+    interrupts: int | None = None
+    soft_interrupts: int | None = None
+    syscalls: int | None = None
+    process_count: int | None = None
 
 
 @dataclass(frozen=True)
@@ -105,6 +113,13 @@ class Reading:
     is_gap: bool
     availability: dict[str, str]
     errors: list[str]
+    # Kernel activity (v1.0). Defaults keep every older construction site valid.
+    cpu_per_core: tuple[float, ...] | None = None
+    ctx_switches_ps: float | None = None
+    interrupts_ps: float | None = None
+    soft_interrupts_ps: float | None = None
+    syscalls_ps: float | None = None
+    process_count: int | None = None
 
 
 READING_FIELDS: tuple[str, ...] = tuple(Reading.__dataclass_fields__)
@@ -118,7 +133,25 @@ class PsutilSource:
     """
 
     def prime_cpu(self) -> float:
+        psutil.cpu_percent(interval=None, percpu=True)  # per-core keeps its own baseline
         return psutil.cpu_percent(interval=None)
+
+    def cpu_per_core(self) -> tuple[float, ...]:
+        return tuple(psutil.cpu_percent(interval=None, percpu=True))
+
+    def kernel_stats(self) -> tuple[int, int, int | None, int | None]:
+        """Cumulative context switches, interrupts, soft interrupts, system calls.
+
+        psutil documents ``soft_interrupts`` as always 0 on Windows and ``syscalls`` as always 0
+        on Linux: those are "not provided", so they become ``None`` rather than a fake zero.
+        """
+        stats = psutil.cpu_stats()
+        soft = None if sys.platform == "win32" else stats.soft_interrupts
+        syscalls = None if sys.platform.startswith("linux") else stats.syscalls
+        return stats.ctx_switches, stats.interrupts, soft, syscalls
+
+    def process_count(self) -> int:
+        return len(psutil.pids())
 
     def cpu_percent(self) -> float:
         return psutil.cpu_percent(interval=None)
@@ -257,6 +290,14 @@ def collect(
 
     net_io = _capture("network", source.net_io, availability, errors, state)
 
+    # Kernel activity is optional on a source (test doubles may not provide it).
+    per_core = kernel = processes = None
+    if hasattr(source, "kernel_stats"):
+        per_core = _capture("kernel", source.cpu_per_core, availability, errors, state)
+        kernel = _capture("kernel", source.kernel_stats, availability, errors, state)
+        processes = _capture("kernel", source.process_count, availability, errors, state)
+    ctx, intr, soft, sysc = kernel if kernel else (None, None, None, None)
+
     mem_total, mem_used, mem_available = memory if memory else (None, None, None)
     disk_space_used, disk_space_total = disk_space if disk_space else (None, None)
     net_sent, net_recv = net_io if net_io else (None, None)
@@ -278,6 +319,12 @@ def collect(
         net_recv_bytes=net_recv,
         availability=availability,
         errors=errors,
+        cpu_per_core=tuple(float(v) for v in per_core) if per_core else None,
+        ctx_switches=ctx,
+        interrupts=intr,
+        soft_interrupts=soft,
+        syscalls=sysc,
+        process_count=processes,
     )
 
 

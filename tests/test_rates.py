@@ -291,6 +291,7 @@ def test_sample_payload_has_all_fields() -> None:
         "mem_percent", "swap_used_bytes", "disk_read_bps", "disk_write_bps",
         "disk_space_used_bytes", "disk_space_total_bytes", "disk_space_percent",
         "net_sent_bps", "net_recv_bps", "availability",
+        "cpu_per_core", "ctx_switches_ps", "interrupts_ps", "soft_interrupts_ps", "syscalls_ps", "process_count",
     ]
     assert set(payload.keys()) == set(expected_keys)
 

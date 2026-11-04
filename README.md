@@ -5,7 +5,10 @@ throughput; stores every sample in SQLite; draws live and historical charts in a
 resource consumption as auditable episodes.
 
 Course project for Operating Systems (topic G-3). The design keeps the OS mechanics visible: where each number
-comes from, why rates need two counter readings, and what happens when a counter resets or the machine sleeps.
+comes from, why rates need two counter readings, what happens when a counter resets or the machine sleeps —
+and what the kernel itself is doing (context switches, interrupts, system calls, per-core load).
+
+![Dashboard: live charts with threshold lines, anomaly bands, kernel activity and the per-core heatmap](docs/images/dashboard-dark.png)
 
 ---
 
@@ -19,10 +22,25 @@ comes from, why rates need two counter readings, and what happens when a counter
 | 3 | Anomaly detection (static threshold + rolling z-score) | Done, wired into the collector |
 | 4 | HTTP API (`/api/v1/...`) | Done |
 | 5 | Dashboard | Done |
-| 6 | Optional enhancements | Done: OE-01 top processes + event attribution, OE-02 CSV/JSON export. Not implemented (by plan, max two items): OE-03…OE-07 |
-| 7 | Hardening and acceptance evidence | In progress (threshold calibration on the demo machine is still pending) |
+| 6 | Optional enhancements | Done: OE-01 top processes + event attribution, OE-02 CSV/JSON export |
+| v1.0 | Extras (D-032) | Kernel activity metrics, per-core heatmap (covers OE-03), `resmon calibrate`, threshold lines, theme toggle, browser notifications, printable report |
+| 7 | Hardening and acceptance evidence | Done: every NFR measured ([`docs/evidence/measurements.md`](docs/evidence/measurements.md)), results log filled, demo script written. **Owner step left:** calibrate thresholds on the demo machine (D-014) |
 
-`pytest -q` runs 137 tests in under 10 seconds; `ruff check .` is clean.
+**Version 1.0.0.** `pytest -q` runs 150 tests in under 10 seconds, 88 % line coverage (87–100 % on
+`collector/`, `storage/`, `anomaly/`); `ruff check .` is clean. Not implemented: OE-04 per-interface network,
+OE-06 pause/resume, OE-07 adaptive sampling, OE-08/09 (out of scope).
+
+### Measured on the development laptop (12 logical CPUs, Windows 11)
+
+| | Target | Measured |
+|---|---|---|
+| Collector CPU at the 5 s default | ≤ 1 % of one core | **0.18 %** |
+| Whole app (collector + API) while the dashboard polls | ≤ 2 % | **0.62 %** |
+| API `/samples`, 1-hour window, p95 | ≤ 150 ms | **84 ms** |
+| First sample after start | ≤ 6 s | **5.9 s** |
+| History for 7 days at 5 s / at 1 s | < 40 / < 150 MiB | **25 / 126 MiB** |
+| Disk-write and network-sent accuracy vs. a known load | ± 10 % | **+0.6 % / +0.3 %** |
+| Hard kill during collection | no corruption, no lost commit | **passed** |
 
 ---
 
@@ -39,6 +57,21 @@ python -m resmon run                 # collect + serve the dashboard
 
 Open **http://127.0.0.1:8000**. Stop with Ctrl+C (the run and any open episode are closed cleanly).
 
+**Live demo:** follow [`docs/DEMO.md`](docs/DEMO.md) — 14 steps, about 5 minutes, written so anyone can run it.
+
+### Calibrating thresholds for your machine
+
+The defaults (CPU 85 %, RAM 90 %, disk 20 MiB/s, network 5 MiB/s) are generic. Let the app record ~30 minutes
+of normal use, then:
+
+```bash
+python -m resmon calibrate --window 30m                      # table + replayed episode counts + TOML snippet
+python -m resmon calibrate --window 30m --write config.toml  # create config.toml (never overwrites)
+```
+
+It suggests limits just above your normal use and **replays that history through the real detector** to show
+how many alerts the current and the suggested limits would have raised.
+
 ### Demonstrating anomaly detection
 
 ```bash
@@ -49,8 +82,9 @@ python scripts/generate_load.py cpu --seconds 30     # in a second terminal
 After 3 samples above 85 % CPU, an episode opens: a banner appears, a red/amber band is drawn on the CPU chart,
 and the event appears in the events table (click it for the trigger statistics). It closes after 5 samples
 below 80 %. With `--processes`, the event detail also lists the programs that were using the most CPU when
-it started — here, the load generator's `python.exe` workers. `generate_load.py` also has `memory` and `disk`
-modes.
+it started — here, the load generator's `python.exe` workers. `generate_load.py` also has `memory`, `disk` and
+`net` modes. On Windows, `net` sends UDP to `192.0.2.1` (a reserved documentation address that no host uses),
+because Windows does not count loopback traffic in its network counters (measured; see L-04).
 
 ### Exporting data for the report
 
@@ -70,6 +104,7 @@ The dashboard has the same downloads under "Window statistics" for the selected 
 | `resmon run [--interval-ms MS] [--port P]` | Collect and serve the dashboard (default mode) |
 | `resmon collect [--count N]` | Collect and store only (no HTTP) |
 | `resmon serve` | Serve the dashboard from an existing database (no collector) |
+| `resmon calibrate [--window 30m] [--write PATH]` | Suggest thresholds from recorded normal use |
 | `resmon db init / stats / check / prune [--dry-run] [--vacuum]` | Inspect and maintain the database |
 | `resmon db export --last 1h [--format csv\|json] [--layout long\|wide] [--dataset samples\|events]` | Export a bounded range |
 
@@ -83,10 +118,10 @@ Global options: `--config PATH`, `--db PATH`, `--log-level LEVEL`. `run`, `colle
 
 | Capability | Detail |
 |---|---|
-| Measure | CPU % (whole machine), RAM used/available/total, swap, disk read/write throughput, disk occupancy, network sent/received |
+| Measure | CPU % (whole machine and per logical core), RAM used/available/total, swap, disk read/write throughput, disk occupancy, network sent/received, context switches/s, interrupts/s, system calls/s, process count |
 | Remember | Every sample in SQLite with a UTC millisecond timestamp, plus collector-run records so gaps are explainable. Samples are kept 7 days, events and runs 90 days |
-| Show | Browser dashboard: four KPI tiles, four charts, window selector (5 m … 24 h), anomaly banner and bands, events table, window statistics (min/avg/p95/max) |
-| Notice | Static thresholds (CPU 85 %, RAM 90 %, disk 20 MiB/s, network 5 MiB/s) and a rolling z-score, with hysteresis, producing episodes with start, end, peak, severity, and the rule that fired |
+| Show | Browser dashboard: KPI tiles, CPU / memory / disk / network / kernel-activity charts with threshold lines and anomaly bands, per-core heatmap, top processes, events with drill-down, window statistics, CSV/JSON downloads, light/dark theme, printable report |
+| Notice | Static thresholds (CPU 85 %, RAM 90 %, disk 20 MiB/s, network 5 MiB/s) and a rolling z-score, with hysteresis, producing episodes with start, end, peak, severity, the rule that fired, and (with `--processes`) the programs responsible. Optional desktop notifications |
 | Degrade honestly | A metric the platform cannot provide is shown as "unavailable" with a reason, and a collection gap breaks the chart line. Neither is ever drawn as `0` |
 
 ```
@@ -106,10 +141,11 @@ resmon/
   anomaly/     rules.py (threshold / z-score arithmetic), detector.py (episode state machine)
   storage/     db.py (connections, schema, migration), repository.py (every SQL statement)
   api/         app.py, routes.py, schemas.py, static/ (dashboard + vendored Chart.js)
-  cli.py, config.py, logging_setup.py, export.py (CSV/JSON, OE-02)
-scripts/generate_load.py   controlled CPU / memory / disk load for demos
+  cli.py, config.py, logging_setup.py, export.py (CSV/JSON, OE-02), calibrate.py (threshold suggestions)
+scripts/generate_load.py   controlled CPU / memory / disk / network load for demos and calibration
+scripts/measure.py         records every performance requirement as a measured number (Phase 7 evidence)
 tests/                     pytest suite (fakes for clock and psutil; no real waiting)
-docs/                      specification set (below)
+docs/                      specification set (below), DEMO.md, evidence/measurements.md, images/
 ```
 
 `data/` (database) and `logs/` are created at runtime and are git-ignored.
@@ -136,8 +172,20 @@ Start with the specification; it wins every disagreement.
 | Platform | Status |
 |---|---|
 | Windows 10/11 (x86-64) | Primary; developed and tested here |
-| Linux (x86-64) | Supported (same code, `/proc` backends) |
+| Linux (x86-64) | Supported (same code, `/proc` backends); not re-measured for v1.0 |
 | macOS | Best effort; disk I/O is unavailable by platform limitation and shown as such |
+
+## Known limitations (measured or by design)
+
+- **Windows does not count loopback traffic** in the network counters (100 MiB sent → 0.01 MiB counted), so
+  localhost traffic is invisible there; virtual adapters (VPN, WSL) can double-count. Received bytes cannot be
+  verified offline (needs a second host).
+- Thresholds are generic until calibrated; this laptop's RAM idles at 84–95 %, so the 90 % default fires during
+  normal use.
+- Z-score episodes end quickly under sustained load (the baseline absorbs it); sustained load is the static
+  rule's job. An excursion shorter than 3 samples cannot become an episode.
+- Disk and network cannot be attributed to a process portably (L-07); attribution covers CPU and memory only.
+- macOS: disk I/O unavailable. Containers report the VM/container view.
 
 ## License
 

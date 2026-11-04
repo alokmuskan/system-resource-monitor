@@ -22,6 +22,9 @@ from resmon.collector.metrics import Reading, Snapshot
 
 log = logging.getLogger("resmon.collector.rates")
 
+# Cumulative kernel counters turned into events/s with the same guards as the byte counters.
+_KERNEL_COUNTERS = ("ctx_switches", "interrupts", "soft_interrupts", "syscalls")
+
 # C-01 (PROJECT_SPECIFICATION.md §6.1): a fixed guard constant, deliberately not configurable.
 RATE_CEILING_BPS = 10 * 1024 * 1024 * 1024
 
@@ -88,10 +91,12 @@ def derive(
         interval_ms = configured_interval_ms
         is_gap = False
         disk_read_bps = disk_write_bps = net_sent_bps = net_recv_bps = None
+        kernel_rates: dict[str, float | None] = dict.fromkeys(_KERNEL_COUNTERS)
     else:
         dt_ns = snapshot.monotonic_ns - previous.monotonic_ns
         interval_ms = round(dt_ns / 1_000_000)  # RC-03: the measured delta, not the configured one
 
+        kernel_rates = dict.fromkeys(_KERNEL_COUNTERS)
         if dt_ns <= 0:
             is_gap = True
             log.warning("collection_gap duration_ns=%s reason=non_positive_dt", dt_ns)
@@ -114,6 +119,10 @@ def derive(
             net_recv_bps = _rate(
                 snapshot.net_recv_bytes, previous.net_recv_bytes, dt_ns, "net_recv", errors
             )
+            for counter in _KERNEL_COUNTERS:
+                kernel_rates[counter] = _rate(
+                    getattr(snapshot, counter), getattr(previous, counter), dt_ns, counter, errors
+                )
 
     return Reading(
         ts_ms=snapshot.ts_ms,
@@ -132,4 +141,11 @@ def derive(
         is_gap=is_gap,
         availability=availability,
         errors=errors,
+        cpu_per_core=None if snapshot.cpu_per_core is None else tuple(
+            min(100.0, max(0.0, v)) for v in snapshot.cpu_per_core),
+        ctx_switches_ps=kernel_rates["ctx_switches"],
+        interrupts_ps=kernel_rates["interrupts"],
+        soft_interrupts_ps=kernel_rates["soft_interrupts"],
+        syscalls_ps=kernel_rates["syscalls"],
+        process_count=snapshot.process_count,
     )

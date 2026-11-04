@@ -33,7 +33,7 @@ Status values: `Accepted` · `Pending` (chosen but not yet validated by implemen
 | D-011 | Deterministic threshold + z-score detection, no ML | Accepted |
 | D-012 | Episode model with asymmetric hysteresis, no merging | Accepted |
 | D-013 | Units: bytes / bytes-per-second stored, binary display, epoch-ms UTC | Accepted |
-| D-014 | Threshold defaults and calibration procedure | Pending (calibrated in Phase 3) |
+| D-014 | Threshold defaults and calibration procedure | Pending — `resmon calibrate` ready; record after a 30-min idle run on the demo machine |
 | D-015 | Retention: 7 days samples, 90 days events/runs | Accepted |
 | D-016 | Expose read-only thresholds in `/api/v1/health` | Accepted |
 | D-017 | Disk-space amber/red levels are display-only | Accepted |
@@ -49,7 +49,12 @@ Status values: `Accepted` · `Pending` (chosen but not yet validated by implemen
 | D-027 | Per-process attribution is optional, CPU and RSS only (closes O-01) | Accepted |
 | D-028 | Verification scope: four static rules plus a CPU z-score, proved deterministically (closes O-03) | Accepted |
 | D-029 | CSV export is a time-permitting enhancement (closes O-04) | Accepted |
-| D-030 | MIT License (closes O-06) | Accepted |
+| D-030 | MIT License (closes O-06) | Accepted (LICENSE added 2026-11-04) |
+| D-031 | Kernel activity metrics and per-core CPU (schema v3); per-core stored as one byte per core | Accepted |
+| D-032 | v1.0 scope extended beyond the two Phase 6 items, at the owner's request | Accepted |
+| D-033 | Verify the network rate with UDP to TEST-NET-1; L-04 corrected (no loopback on Windows) | Accepted |
+| D-034 | A restart after downtime > gap threshold writes a gap row | Accepted |
+| D-035 | Windows process table read in one `NtQuerySystemInformation` call (OE-01) | Accepted |
 
 ---
 
@@ -318,7 +323,14 @@ deferred: it would make behavior depend on startup conditions, which is harder t
 **Consequences.** Until calibration runs, "no anomalies on an idle machine" is not evidence of a working detector.
 The load generator therefore is a completion criterion of Phase 3, not a demo nicety.
 
-**Calibration record (fill in Phase 3):**
+**Update 2026-11-04.** Step 7 is now a command: `resmon calibrate --window 30m` computes p50/p95/p99/max per
+metric over a window of normal use, suggests limits (percent: p99 + 5 points, capped at 99; rates: 2 × p99
+rounded to 1/2/2.5/5 × 10ⁿ MiB/s; never below the default), and **replays the window through the real
+detector** to show how many episodes the current and the suggested limits would have raised. On the
+development laptop RAM idles at 84–95 %, so the 90 % default raises memory episodes during normal use — the
+reason this record must be filled from an idle run on the demo machine, not guessed.
+
+**Calibration record (fill in from `resmon calibrate` after a 30-min idle run):**
 
 | Metric | Default | Calibrated | Basis |
 |---|---|---|---|
@@ -509,6 +521,12 @@ by a killed process cannot block startup (repair closes it first, and a stale ro
 simultaneous cold start can race through the check; both processes may sample until the next start. Accepted as a
 single-user tool, and documented in E-09 rather than papered over.
 
+**Implemented 2026-11-04, with one correction.** As written, the check ran *after* orphan repair — but repair
+closes every open run, so a live instance would already have been "repaired" and could never be detected. The
+code checks **before** repair: an open run whose newest sample is within 3 × max(its interval, ours) makes the
+collector exit with code 3 and a message naming the run and host; otherwise repair proceeds. A killed
+collector therefore blocks a restart for at most 3 × interval. Tests: `tests/test_robustness.py`.
+
 **Related.** E-09, A-06, `DATABASE_DESIGN.md` §5.4, T-ROB-04.
 
 ---
@@ -681,6 +699,115 @@ legal review has been performed and none is claimed; the `LICENSE` file cannot b
 owner supplies a name, so it is tracked as a Phase 0 deliverable rather than silently stubbed with a placeholder.
 
 **Related.** O-06, `README.md` §License, `TECH_STACK.md` §9 (dependency policy), `IMPLEMENTATION_PLAN.md` Phase 0.
+
+**Fulfilled 2026-11-04.** `LICENSE` added: MIT, "Copyright (c) 2026 Alok Raj and Ansh Shukla", names supplied
+by the project owner.
+
+---
+
+## D-031 — Kernel activity metrics and per-core CPU (schema v3)
+
+**Date.** 2026-11-04 · **Status.** Accepted
+
+**Context.** The essential metrics (CPU %, RAM, disk, network) say *how much* is used, not *what the kernel is
+doing*. For an Operating Systems course the scheduler and interrupt layer are the subject itself, and a single
+CPU % hides how work is spread over cores.
+
+**Decision.** Collect, per tick, `psutil.cpu_stats()` (context switches, interrupts, soft interrupts, system
+calls — cumulative counters turned into events/s with the same five rate guards as bytes), the process count,
+and `cpu_percent(percpu=True)`. Values psutil documents as "always 0" on a platform (soft interrupts on
+Windows, system calls on Linux) are stored as `NULL`, never as 0 (§7 of the specification). Schema v3 adds
+the columns with `ALTER TABLE`; older rows keep `NULL`. Per-core CPU is stored as **one unsigned byte per
+logical CPU** (whole percent): the first implementation stored JSON text, and the measurement run showed it
+pushed 7 days at the 1 s interval to 159 MiB, over NFR-06's 150 MiB; the byte form measures 126 MiB.
+
+**Consequences.** (+) A kernel-activity chart and a per-core heatmap (Windows core parking and single-thread
+hot spots are visible). (+) Collection cost +0.8 ms per tick. (−) Per-core resolution is 1 %; the heatmap
+cannot show finer differences anyway. (−) A third schema version.
+
+**Related.** NFR-06, `DATABASE_DESIGN.md`, `docs/evidence/measurements.md`, OE-03 (per-core CPU).
+
+---
+
+## D-032 — v1.0 scope extended beyond the two Phase 6 items
+
+**Date.** 2026-11-04 · **Status.** Accepted
+
+**Context.** `IMPLEMENTATION_PLAN.md` §8 limits Phase 6 to at most two optional items (OE-01 and OE-02 were
+done). After the essential path passed, the project owner asked for further features "to make the project
+stand out".
+
+**Decision.** Add, each with its own tests: kernel activity metrics and the per-core heatmap (D-031; covers
+OE-03), `resmon calibrate` (D-014), browser notifications for new anomalies (a local subset of OE-05: the
+browser's Notification API, no outbound network, off by default), a light/dark theme toggle, threshold
+reference lines on the charts, and a printable report layout. OE-04, OE-06 and OE-07 remain not implemented.
+
+**Consequences.** (+) Every essential test and measurement was re-run after the additions and still passes. (−)
+The "at most two" rule of the plan is knowingly exceeded; this entry is the record of why.
+
+**Related.** `IMPLEMENTATION_PLAN.md` §8, `CHANGELOG.md` 1.0.0.
+
+---
+
+## D-033 — Network verification via TEST-NET-1; L-04 corrected
+
+**Date.** 2026-11-04 · **Status.** Accepted
+
+**Context.** L-04 stated (as "verified") that Windows counts loopback traffic, and the calibration and test
+plans used a loopback transfer for the network accuracy check (T-ACC-02). Measured on Windows 11: 100 MiB of
+loopback TCP added 0.01 MiB to `net_io_counters` — `Loopback Pseudo-Interface 1` is listed but not counted.
+
+**Options.** Drop the network accuracy check; transfer to a real host (violates the offline demo, needs a second
+machine); send to an address that leaves the adapter but reaches no host.
+
+**Decision.** Send UDP datagrams to `192.0.2.1` (RFC 5737 TEST-NET-1, reserved for documentation): they leave
+through the real adapter and are dropped by the first router. The expected count is the on-wire size
+(payload + 42 header bytes per datagram). `generate_load.py net` uses this by default on Windows (loopback
+elsewhere). Measured accuracy of `net_sent_bps`: +0.3 %. Received bytes need a second host and are recorded
+as *not verifiable offline*, not as passed.
+
+**Consequences.** (+) The network chart can be demonstrated and verified on Windows. (−) A test utility (not the
+application) sends traffic onto the local network; it is bounded, documented, and opt-in by running the script.
+
+**Related.** L-04, T-ACC-02, NFR-02, NFR-10 (applies to the application, which still sends nothing).
+
+---
+
+## D-034 — Restart after downtime writes a gap row
+
+**Date.** 2026-11-04 · **Status.** Accepted
+
+**Context.** AC-07 expects `is_gap = 1` after the collector was stopped longer than 3 × interval. `is_gap` was
+derived only from the monotonic clock inside one run, so the first row after a restart had `NULL` rates (RC-04,
+no spike) but `is_gap = 0`.
+
+**Decision.** On the first tick of a run, if the previous stored sample is older than `gap_factor ×
+interval_ms` (wall clock), the row is written with `is_gap = 1`. The detector then resets counters and the
+z-score baseline exactly as after a suspend.
+
+**Consequences.** (+) AC-07 holds across restarts; charts break the line at downtime. (−) A wall-clock jump at
+startup could mark one extra gap row — harmless, and visible.
+
+**Related.** AC-07, RC-04, RC-08, `ANOMALY_DETECTION.md` §6.2.
+
+---
+
+## D-035 — Windows process table in one kernel call (OE-01)
+
+**Date.** 2026-11-04 · **Status.** Accepted
+
+**Context.** psutil's per-process path on Windows falls back to a whole-table query for every process it cannot
+open (services, other users). Measured: 375 processes cost ~1.5 s of CPU per scan — ~75 % of a core at a 2 s
+refresh, far outside NFR-01.
+
+**Decision.** Read the whole table with one `NtQuerySystemInformation(SystemProcessInformation)` call via
+`ctypes` (the structure psutil itself uses), compute per-process CPU % from two scans keyed by `(pid,
+create_time)`. Validated against psutil for 373 processes; other platforms keep psutil.
+
+**Consequences.** (+) ~11–19 ms per scan, no per-process access rights needed. (−) Undocumented-but-stable
+structure layout, 64-bit only; the code falls back to psutil if the call fails.
+
+**Related.** D-027, OE-01, NFR-01, L-08.
 
 ---
 

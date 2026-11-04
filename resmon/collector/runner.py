@@ -225,6 +225,12 @@ class CollectorStatus:
     overhead: dict[str, float | int | None] = field(default_factory=dict)
 
 
+class CollectorConflict(RuntimeError):
+    """A second collector on the same database (D-023). The CLI exits with code 3."""
+
+    exit_code = 3
+
+
 class _InterruptibleClock:
     """Delegates to a real clock but returns from ``wait_until`` as soon as ``stop`` is set."""
 
@@ -360,7 +366,19 @@ class SamplingLoop(threading.Thread):
         detector: Detector | None = None
         exit_reason = "signal"
         try:
+            # NFR-05: prime CPU and anchor the first deadline *before* the database setup, so
+            # migration / repair / pruning / z-score seeding overlap the first interval instead of
+            # delaying the first sample. RC-07 still holds: the first read is one interval after priming.
+            session = SamplingSession(
+                self._source,
+                self._clock,
+                configured_interval_ms=self.config.collector.interval_ms,
+                gap_factor=self.config.collector.gap_factor,
+                disk_space_path=self.config.effective_disk_space_path,
+            )
+            session.start()
             con = connect(self.db_path)
+            self._refuse_if_another_collector(con)
             runs, events = repository.repair_orphans(con)
             if runs or events:
                 log.warning("startup repair: closed %d run(s) and %d episode(s) left open",
@@ -372,12 +390,13 @@ class SamplingLoop(threading.Thread):
                 sample_interval_ms=self.config.collector.interval_ms, **facts,
             )
             self.status.run_id = run_id
-            detector = Detector(self.config.anomaly, DatabaseSink(con, self.processes), platform=facts["platform"])
+            detector = Detector(self.config.anomaly, DatabaseSink(con, self.processes),
+                                platform=facts["platform"])
             seeded = detector.seed(
                 repository.recent_metric_rows(con, self.config.anomaly.zscore.window))
             log.info("collector started run_id=%d interval_ms=%d db=%s zscore_seed=%d",
                      run_id, self.config.collector.interval_ms, self.db_path, seeded)
-            self._loop(con, detector)
+            self._loop(con, detector, session)
         except Exception as exc:  # recorded, logged and surfaced via status
             exit_reason = "error"
             self.error = exc
@@ -401,15 +420,28 @@ class SamplingLoop(threading.Thread):
             self.status.state = "failed" if exit_reason == "error" else "stopped"
             log.info("collector stopped (%s)", exit_reason)
 
-    def _loop(self, con: sqlite3.Connection, detector: Detector) -> None:
-        session = SamplingSession(
-            self._source,
-            self._clock,
-            configured_interval_ms=self.config.collector.interval_ms,
-            gap_factor=self.config.collector.gap_factor,
-            disk_space_path=self.config.effective_disk_space_path,
-        )
-        session.start()
+    def _refuse_if_another_collector(self, con: sqlite3.Connection) -> None:
+        """D-023 / E-09: an open run whose newest sample is fresh means a live collector.
+
+        Checked *before* orphan repair: repair closes every open run, so afterwards a live
+        instance would be indistinguishable from a crashed one. A run left open by a killed
+        process fails the freshness test once 3 x its interval has passed, and is then repaired.
+        """
+        other = repository.current_run(con)
+        last = repository.last_sample_ts(con)
+        if other is None or last is None:
+            return
+        window = 3 * max(other["sample_interval_ms"], self.config.collector.interval_ms)
+        age = self._now_ms() - last
+        if age <= window:
+            raise CollectorConflict(
+                f"another collector is writing to {self.db_path} (run {other['id']} on "
+                f"{other['host']}, last sample {max(age, 0) / 1000:.1f} s ago). Stop it first, or use "
+                f"--db for a separate database. If it was killed, start again after "
+                f"{window / 1000:.0f} s."
+            )
+
+    def _loop(self, con: sqlite3.Connection, detector: Detector, session: SamplingSession) -> None:
         self.status.state = "running"
         self.ready.set()
         last_ts = repository.last_sample_ts(con)
@@ -424,6 +456,8 @@ class SamplingLoop(threading.Thread):
             reading = session.tick()
             if self._stop_event.is_set():
                 break
+            if ticks == 0 and last_ts is not None:
+                reading = self._mark_restart_gap(reading, last_ts)
             reading = self._store(con, reading, last_ts)
             last_ts = self.status.last_sample_ts_ms or last_ts
 
@@ -441,6 +475,21 @@ class SamplingLoop(threading.Thread):
             ticks += 1
             if self._max_ticks is not None and ticks >= self._max_ticks:
                 break
+
+    def _mark_restart_gap(self, reading: Reading, last_ts: int) -> Reading:
+        """AC-07: the first row after downtime longer than the gap threshold is a gap row.
+
+        Within one run a gap is detected from the monotonic clock (RC-08). Across a restart there
+        is no previous snapshot, so the wall-clock distance to the last *stored* sample decides.
+        Its rates are already NULL (first tick, RC-04); flagging it breaks the chart line and
+        makes the detector reset its counters and z-score baseline, as after a suspend.
+        """
+        threshold_ms = self.config.collector.gap_factor * self.config.collector.interval_ms
+        downtime = reading.ts_ms - last_ts
+        if downtime <= threshold_ms:
+            return reading
+        log.warning("collection_gap duration=%.1fs reason=collector_restart", downtime / 1000)
+        return replace(reading, is_gap=True)
 
     def _store(self, con: sqlite3.Connection, reading: Reading, last_ts: int | None) -> Reading:
         ts_ms, regressed = resolve_sample_ts_ms(last_ts, reading.ts_ms)

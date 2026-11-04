@@ -18,6 +18,8 @@
     diskRead: "#059669", diskWrite: "#d97706",
     netRecv: "#0891b2", netSent: "#c026d3",
     bandWarn: "rgba(217, 119, 6, 0.16)", bandCrit: "rgba(220, 38, 38, 0.18)",
+    // Kernel chart: validated 3-colour set (CVD dE 13.8 light and dark) + distinct dash patterns.
+    ctx: "#0d9488", intr: "#ea580c", sys: "#2563eb",
   };
   const METRIC_LABEL = {
     cpu: "CPU", memory: "MEMORY", disk_read: "DISK READ", disk_write: "DISK WRITE",
@@ -25,6 +27,7 @@
   };
   const CHART_METRICS = {
     cpu: ["cpu"], mem: ["memory"], disk: ["disk_read", "disk_write"], net: ["net_sent", "net_recv"],
+    kernel: [],
   };
 
   const state = {
@@ -41,6 +44,11 @@
     timer: null,
     inflight: new Set(),
     collecting: false,
+    theme: localStorage.getItem("resmon.theme") || "auto",
+    notify: localStorage.getItem("resmon.notify") === "1",
+    seenEvents: new Set(),
+    eventsPrimed: false,
+    heat: null,
   };
 
   // ---------------------------------------------------------------- formatting (only place /1024)
@@ -54,6 +62,18 @@
     return i === 0 ? `${Math.round(n)} B` : `${n.toFixed(1)} ${units[i]}`;
   }
   const fmtRate = (v) => (v == null ? "unavailable" : `${fmtBytes(v)}/s`);
+  function fmtCount(v) {
+    if (v == null) return "—";
+    if (Math.abs(v) < 1000) return v.toFixed(0);
+    if (Math.abs(v) < 1e6) return `${(v / 1e3).toFixed(v < 1e4 ? 1 : 0)}k`;
+    return `${(v / 1e6).toFixed(2)}M`;
+  }
+  function fmtUptime(ms) {
+    const m = Math.floor(ms / 60000);
+    const d = Math.floor(m / 1440);
+    const h = Math.floor((m % 1440) / 60);
+    return d ? `${d} d ${h} h` : h ? `${h} h ${m % 60} m` : `${m} m`;
+  }
   function fmtMiB(v) {
     if (v == null) return "—";
     const m = v / MIB;
@@ -116,6 +136,48 @@
     },
   };
 
+  /** Dashed reference line at the static anomaly threshold, labelled; off-axis limits get a note. */
+  const thresholdPlugin = {
+    id: "thresholdLines",
+    afterDatasetsDraw(chart, _args, opts) {
+      const lines = (opts && opts.lines) || [];
+      if (!lines.length) return;
+      const { ctx, chartArea: area, scales: { y } } = chart;
+      ctx.save();
+      ctx.font = "11px Segoe UI, system-ui, sans-serif";
+      ctx.textAlign = "right";
+      let offAxis = 0;
+      for (const line of lines) {
+        if (line.value > y.max) {
+          ctx.fillStyle = inkColor();
+          ctx.fillText(`${line.label} ↑ (above axis)`, area.right - 4, area.top + 12 + offAxis * 13);
+          offAxis += 1;
+          continue;
+        }
+        const py = y.getPixelForValue(line.value);
+        ctx.strokeStyle = COLORS.thresholdInk || inkColor();
+        ctx.globalAlpha = 0.85;
+        ctx.setLineDash([4, 4]);
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(area.left, py);
+        ctx.lineTo(area.right, py);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.globalAlpha = 1;
+        // Label on a surface-coloured backing so it stays readable over the data line.
+        const width = ctx.measureText(line.label).width;
+        ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--surface-1").trim();
+        ctx.globalAlpha = 0.85;
+        ctx.fillRect(area.right - width - 8, py - 15, width + 6, 13);
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = inkColor();
+        ctx.fillText(line.label, area.right - 4, py - 4);
+      }
+      ctx.restore();
+    },
+  };
+
   function gridColor() {
     return getComputedStyle(document.documentElement).getPropertyValue("--grid").trim() || "#eee";
   }
@@ -123,12 +185,12 @@
     return getComputedStyle(document.documentElement).getPropertyValue("--muted").trim() || "#666";
   }
 
-  function makeChart(id, datasets, { percent }) {
+  function makeChart(id, datasets, { percent, count = false }) {
     const canvas = document.getElementById(id);
     return new Chart(canvas, {
       type: "line",
       data: { datasets },
-      plugins: [bandPlugin],
+      plugins: [bandPlugin, thresholdPlugin],
       options: {
         animation: false,
         parsing: false,
@@ -151,19 +213,19 @@
             min: 0,
             max: percent ? 100 : undefined,
             // Rates are stored in bytes/s; choose round ticks in MiB/s so the axis reads cleanly.
-            afterDataLimits: percent ? undefined : (scale) => {
+            afterDataLimits: percent || count ? undefined : (scale) => {
               const step = niceStep(Math.max(scale.max, 0.01 * MIB) / MIB / 5);
               scale.max = Math.ceil(Math.max(scale.max, 0.01 * MIB) / MIB / step) * step * MIB;
               scale.min = 0;
             },
-            afterBuildTicks: percent ? undefined : (scale) => {
+            afterBuildTicks: percent || count ? undefined : (scale) => {
               const step = niceStep(scale.max / MIB / 5);
               const ticks = [];
               for (let v = 0; v <= scale.max / MIB + step / 2; v += step) ticks.push({ value: v * MIB });
               scale.ticks = ticks;
             },
             grid: { color: gridColor() },
-            ticks: { color: inkColor(), callback: (v) => (percent ? `${v}` : fmtMiB(v)) },
+            ticks: { color: inkColor(), callback: (v) => (percent ? `${v}` : count ? fmtCount(v) : fmtMiB(v)) },
           },
         },
         plugins: {
@@ -173,6 +235,7 @@
             labels: { color: inkColor(), boxWidth: 18, boxHeight: 2, usePointStyle: false },
           },
           anomalyBands: { events: [] },
+          thresholdLines: { lines: [] },
           tooltip: {
             callbacks: {
               title: (items) => (items.length ? new Date(items[0].parsed.x).toLocaleString() : ""),
@@ -185,6 +248,7 @@
                     ? ` (${fmtBytes(raw.used)} / ${fmtBytes(raw.total)})` : "";
                   return `${name}: ${item.parsed.y.toFixed(1)} %${extra}`;
                 }
+                if (count) return `${name}: ${fmtCount(item.parsed.y)}/s`;
                 return `${name}: ${fmtRate(item.parsed.y)}`;
               },
               afterBody: (items) => {
@@ -199,7 +263,8 @@
   }
 
   const ds = (label, color, dashed = false) => ({
-    label, data: [], borderColor: color, backgroundColor: color, borderDash: dashed ? [6, 4] : [],
+    label, data: [], borderColor: color, backgroundColor: color,
+    borderDash: Array.isArray(dashed) ? dashed : dashed ? [6, 4] : [],
     fill: false,
   });
 
@@ -210,6 +275,11 @@
       [ds("Read", COLORS.diskRead), ds("Write", COLORS.diskWrite, true)], { percent: false }),
     net: makeChart("chart-net",
       [ds("Received", COLORS.netRecv), ds("Sent", COLORS.netSent, true)], { percent: false }),
+    kernel: makeChart("chart-kernel", [
+      ds("Context switches", COLORS.ctx),
+      ds("Interrupts", COLORS.intr, true),
+      ds("System calls", COLORS.sys, [2, 3]),
+    ], { percent: false, count: true }),
   };
 
   /** Build {x, y} points, inserting a null wherever the line must break (gap or missing time). */
@@ -249,6 +319,23 @@
     charts.disk.data.datasets[1].data = toPoints(pts, b, (p) => ({ y: p.disk_write_bps }));
     charts.net.data.datasets[0].data = toPoints(pts, b, (p) => ({ y: p.net_recv_bps }));
     charts.net.data.datasets[1].data = toPoints(pts, b, (p) => ({ y: p.net_sent_bps }));
+    const kernel = charts.kernel.data.datasets;
+    kernel[0].data = toPoints(pts, b, (p) => ({ y: p.ctx_switches_ps }));
+    kernel[1].data = toPoints(pts, b, (p) => ({ y: p.interrupts_ps }));
+    kernel[2].data = toPoints(pts, b, (p) => ({ y: p.syscalls_ps }));
+    // A counter this OS never reports (syscalls on Linux) is left out, not drawn as a flat 0.
+    for (const d of kernel) d.hidden = !d.data.some((p) => p.y != null);
+
+    const t = state.health && state.health.thresholds;
+    const pctLine = (v) => [{ value: v, label: `limit ${v} %` }];
+    const rateLines = (a, b2, la, lb) => (a === b2 ? [{ value: a, label: `limit ${fmtRate(a)}` }]
+      : [{ value: a, label: `${la} limit ${fmtRate(a)}` }, { value: b2, label: `${lb} limit ${fmtRate(b2)}` }]);
+    charts.cpu.options.plugins.thresholdLines.lines = t ? pctLine(t.cpu_percent) : [];
+    charts.mem.options.plugins.thresholdLines.lines = t ? pctLine(t.memory_percent) : [];
+    charts.disk.options.plugins.thresholdLines.lines = t
+      ? rateLines(t.disk_read_bps, t.disk_write_bps, "read", "write") : [];
+    charts.net.options.plugins.thresholdLines.lines = t
+      ? rateLines(t.net_recv_bps, t.net_sent_bps, "recv", "sent") : [];
 
     const avail = (state.latest && state.latest.availability) || {};
     for (const [key, chart] of Object.entries(charts)) {
@@ -259,7 +346,12 @@
         .filter((e) => metrics.includes(e.metric)).slice(0, MAX_BANDS);
       const hasValue = chart.data.datasets.some((d) => d.data.some((p) => p.y != null));
       let msg = "";
-      if (!pts.length) msg = state.collecting ? "waiting for the first sample…" : "No data in this range";
+      const stopped = state.health && state.health.collector.state === "stopped";
+      if (!pts.length) {
+        msg = !state.collecting ? "No data in this range"
+          : stopped ? "No samples recorded yet — start 'resmon run' or 'resmon collect'" : "waiting for the first sample…";
+      }
+      else if (!hasValue && key === "kernel") msg = "No kernel counters in this range (recorded from v1.0 on)";
       else if (!hasValue) {
         const group = key === "disk" ? "disk_io" : key === "net" ? "network" : key === "mem" ? "memory" : "cpu";
         const why = avail[group] && avail[group] !== "ok" ? ` (${avail[group].replace("_", " ")})` : "";
@@ -318,8 +410,10 @@
 
   function renderTiles() {
     const s = state.latest;
+    const stopped = state.health && state.health.collector.state === "stopped";
     if (!s) {
-      const text = state.collecting ? "collecting…" : "—";
+      // With no collector in this process, nothing is being collected: say so instead of "collecting…".
+      const text = state.collecting ? (stopped ? "no samples recorded yet" : "collecting…") : "—";
       for (const id of ["tile-cpu", "tile-mem", "tile-disk", "tile-net"]) {
         setTile(id, { value: text, valueClass: "unavailable" });
       }
@@ -332,6 +426,17 @@
     setTile("tile-cpu", {
       value: fmtPct(s.cpu_percent),
       valueClass: s.cpu_percent == null ? "unavailable" : (cpuSev || ""),
+      sub: (() => {
+        // A stale "current" value must say how old it is (serve mode over old history, or a stall).
+        // Age comes from the server's clock (/health), never the browser's, so client clock skew
+        // cannot mislabel a live value.
+        const c = state.health && state.health.collector;
+        if (c && c.last_sample_age_ms != null && c.last_sample_age_ms > 3 * c.interval_ms) {
+          return `last sample ${new Date(s.ts_ms).toLocaleString()}`;
+        }
+        return s.process_count == null ? "all logical cores"
+          : `${s.process_count} processes · ${fmtCount(s.ctx_switches_ps)} context switches/s`;
+      })(),
       title: why("cpu"),
     });
     drawSparkline();
@@ -371,6 +476,154 @@
     $("#mem-latest").textContent = `now ${fmtPct(s.mem_percent)}`;
     $("#disk-latest").textContent = `now R ${fmtRate(s.disk_read_bps)} · W ${fmtRate(s.disk_write_bps)}`;
     $("#net-latest").textContent = `now ↓ ${fmtRate(s.net_recv_bps)} · ↑ ${fmtRate(s.net_sent_bps)}`;
+    $("#kernel-latest").textContent = s.ctx_switches_ps == null ? ""
+      : `now ${fmtCount(s.ctx_switches_ps)} ctx · ${fmtCount(s.interrupts_ps)} intr` +
+        (s.syscalls_ps == null ? "" : ` · ${fmtCount(s.syscalls_ps)} syscalls`);
+    const cores = s.cpu_per_core;
+    if (cores && cores.length) {
+      let busiest = 0;
+      cores.forEach((v, i) => { if (v > cores[busiest]) busiest = i; });
+      const idle = cores.filter((v) => v < 1).length;
+      $("#cores-latest").textContent =
+        `busiest CPU ${busiest} at ${cores[busiest].toFixed(0)} % · ${idle} of ${cores.length} idle`;
+    } else {
+      $("#cores-latest").textContent = "";
+    }
+  }
+
+  // ---------------------------------------------------------------- per-core heatmap
+  const HEAT_LEFT = 46;
+  const HEAT_BOTTOM = 18;
+
+  function heatRgb() {
+    return getComputedStyle(document.documentElement).getPropertyValue("--heat").trim() || "29, 78, 216";
+  }
+
+  function heatColumns() {
+    const width = $("#heatmap-box").clientWidth || 600;
+    return Math.max(30, Math.min(240, Math.floor((width - HEAT_LEFT) / 4)));
+  }
+
+  function drawHeatmap() {
+    const box = $("#heatmap-box");
+    const canvas = $("#heatmap");
+    const ph = $(".placeholder", box);
+    const h = state.heat;
+    if (!h || !h.cores) {
+      ph.textContent = h ? "No per-core data in this range (recorded from v1.0 on)" : "loading…";
+      ph.hidden = false;
+      return;
+    }
+    ph.hidden = true;
+    const dpr = window.devicePixelRatio || 1;
+    const w = box.clientWidth;
+    const ht = box.clientHeight;
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(ht * dpr);
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, ht);
+    const plotW = w - HEAT_LEFT;
+    const plotH = ht - HEAT_BOTTOM;
+    const cellW = plotW / h.columns;
+    const cellH = plotH / h.cores;
+    const rgb = heatRgb();
+    for (let core = 0; core < h.cores; core += 1) {
+      const row = h.matrix[core];
+      for (let col = 0; col < h.columns; col += 1) {
+        const v = row[col];
+        if (v == null) continue;  // no sample: leave the surface showing, never paint "0 %"
+        ctx.fillStyle = `rgba(${rgb}, ${0.08 + 0.92 * Math.min(100, Math.max(0, v)) / 100})`;
+        ctx.fillRect(HEAT_LEFT + col * cellW, core * cellH, Math.ceil(cellW), Math.max(1, cellH - 1));
+      }
+    }
+    ctx.fillStyle = inkColor();
+    ctx.font = "11px Segoe UI, system-ui, sans-serif";
+    ctx.textBaseline = "middle";
+    ctx.textAlign = "right";
+    const labelEvery = Math.ceil(12 / cellH);
+    for (let core = 0; core < h.cores; core += labelEvery) {
+      ctx.fillText(`CPU ${core}`, HEAT_LEFT - 6, core * cellH + cellH / 2);
+    }
+    ctx.textBaseline = "alphabetic";
+    const short = WINDOWS[state.window] <= 3600e3;
+    [[0, "left"], [0.5, "center"], [1, "right"]].forEach(([f, align]) => {
+      ctx.textAlign = align;
+      ctx.fillText(fmtClock(h.from_ms + f * (h.to_ms - h.from_ms), short), HEAT_LEFT + f * plotW, ht - 4);
+    });
+  }
+
+  function heatTip(ev) {
+    const h = state.heat;
+    const tip = $("#heatmap-tip");
+    const box = $("#heatmap-box");
+    if (!h || !h.cores) { tip.hidden = true; return; }
+    const rect = box.getBoundingClientRect();
+    const x = ev.clientX - rect.left;
+    const y = ev.clientY - rect.top;
+    const plotW = rect.width - HEAT_LEFT;
+    const plotH = rect.height - HEAT_BOTTOM;
+    const col = Math.floor(((x - HEAT_LEFT) / plotW) * h.columns);
+    const core = Math.floor((y / plotH) * h.cores);
+    if (x < HEAT_LEFT || col < 0 || col >= h.columns || core < 0 || core >= h.cores) { tip.hidden = true; return; }
+    const v = h.matrix[core][col];
+    const start = h.from_ms + col * h.bucket_ms;
+    tip.textContent = `CPU ${core} · ${fmtClock(start)}–${fmtClock(start + h.bucket_ms)} · ` +
+      (v == null ? "no samples" : `${v.toFixed(1)} % (avg of ${h.column_samples[col]})`);
+    tip.hidden = false;
+    tip.style.left = `${Math.min(x + 12, rect.width - tip.offsetWidth - 4)}px`;
+    tip.style.top = `${Math.max(0, y - 30)}px`;
+  }
+
+  // ---------------------------------------------------------------- notifications (local only)
+  function notifyNewEvents() {
+    const open = state.events.filter((e) => e.is_open);
+    if (!state.eventsPrimed) {  // events that were already open when the page loaded are not "new"
+      for (const e of open) state.seenEvents.add(e.id);
+      state.eventsPrimed = true;
+      return;
+    }
+    for (const e of open) {
+      if (state.seenEvents.has(e.id)) continue;
+      state.seenEvents.add(e.id);
+      if (!state.notify || !("Notification" in window) || Notification.permission !== "granted") continue;
+      const n = new Notification(`${METRIC_LABEL[e.metric]} ${e.severity}`, {
+        body: `peak ${fmtMetricValue(e.metric, e.peak_value)} · limit ${fmtMetricValue(e.metric, e.threshold_value)}` +
+          ` · ${e.rule === "zscore" ? "z-score" : "static threshold"}`,
+        tag: `resmon-${e.id}`,
+      });
+      n.onclick = () => { window.focus(); showEventDetail(e.id); };
+    }
+  }
+
+  function renderNotifyButton() {
+    const btn = $("#notify-btn");
+    if (!("Notification" in window)) {
+      btn.disabled = true;
+      btn.textContent = "🔔 n/a";
+      btn.title = "This browser does not support desktop notifications";
+      return;
+    }
+    const on = state.notify && Notification.permission === "granted";
+    btn.textContent = on ? "🔔 Alerts on" : "🔕 Alerts off";
+    btn.setAttribute("aria-pressed", String(on));
+  }
+
+  // ---------------------------------------------------------------- theme
+  const THEME_LABEL = { auto: "◐ Auto", light: "☀ Light", dark: "☾ Dark" };
+
+  function applyTheme() {
+    document.documentElement.dataset.theme = state.theme;
+    $("#theme-btn").textContent = THEME_LABEL[state.theme];
+    $("#theme-btn").title = `Theme: ${state.theme === "auto" ? "follows the system" : state.theme} (click to change)`;
+    for (const chart of Object.values(charts)) {
+      const { x, y } = chart.options.scales;
+      x.grid.color = y.grid.color = gridColor();
+      x.ticks.color = y.ticks.color = inkColor();
+      chart.options.plugins.legend.labels.color = inkColor();
+      chart.update("none");
+    }
+    drawHeatmap();
   }
 
   // ---------------------------------------------------------------- banner and events
@@ -636,8 +889,9 @@
       getJSON("events", `/events?from=${from}&to=${to}&limit=200`),
       getJSON("summary", `/summary?from=${from}&to=${to}`),
       state.system && state.system.processes_enabled ? getJSON("processes", "/processes") : Promise.resolve(null),
+      getJSON("cores", `/cores?from=${from}&to=${to}&columns=${heatColumns()}`),
     ]);
-    const [health, latest, series, events, summary, processes] = results.map((r) => (r.status === "fulfilled" ? r.value : null));
+    const [health, latest, series, events, summary, processes, cores] = results.map((r) => (r.status === "fulfilled" ? r.value : null));
     const anyOk = results.some((r) => r.status === "fulfilled" && r.value && (r.value.ok || r.value.skipped || r.value.status === 404));
 
     if (!anyOk) {
@@ -669,7 +923,9 @@
     }
     renderTiles();
     renderBanner();
-    if (events && events.ok) renderEvents(events.body);
+    if (events && events.ok) { renderEvents(events.body); notifyNewEvents(); }
+    if (cores && cores.ok) { state.heat = cores.body; drawHeatmap(); }
+    renderUptime();
     if (summary && summary.ok) renderSummary(summary.body);
     if (!processes || !processes.skipped) renderProcesses(processes);
     updateDownloads(from, to);
@@ -686,14 +942,21 @@
     if (!r.ok) return;
     const s = r.body;
     state.system = s;
-    $("#host-line").textContent =
-      `${s.host} · ${s.platform} · ${s.cpu.logical} logical CPUs` +
-      `${s.cpu.physical ? ` (${s.cpu.physical} physical)` : ""} · ${fmtBytes(s.mem_total_bytes)} RAM`;
+    renderUptime();
     const sel = $("#refresh-select");
     const preferred = [1000, 2000, 5000].reduce((best, v) =>
       Math.abs(v - s.ui_refresh_ms) < Math.abs(best - s.ui_refresh_ms) ? v : best, 5000);
     sel.value = String(preferred);
     state.refreshMs = preferred;
+  }
+
+  function renderUptime() {
+    const s = state.system;
+    if (!s) return;
+    $("#host-line").textContent =
+      `${s.host} · ${s.platform} · ${s.cpu.logical} logical CPUs` +
+      `${s.cpu.physical ? ` (${s.cpu.physical} physical)` : ""} · ${fmtBytes(s.mem_total_bytes)} RAM` +
+      (s.boot_time_ms ? ` · up ${fmtUptime(Date.now() - s.boot_time_ms)}` : "");
   }
 
   // ---------------------------------------------------------------- wiring
@@ -732,6 +995,39 @@
     if (document.visibilityState === "visible") tick(); else clearTimeout(state.timer);
   });
 
+  $("#theme-btn").addEventListener("click", () => {
+    state.theme = { auto: "light", light: "dark", dark: "auto" }[state.theme];
+    localStorage.setItem("resmon.theme", state.theme);
+    applyTheme();
+  });
+  window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+    if (state.theme === "auto") applyTheme();
+  });
+  $("#notify-btn").addEventListener("click", async () => {
+    if (state.notify && Notification.permission === "granted") {
+      state.notify = false;
+    } else {
+      const permission = await Notification.requestPermission();
+      state.notify = permission === "granted";
+    }
+    localStorage.setItem("resmon.notify", state.notify ? "1" : "0");
+    renderNotifyButton();
+  });
+  $("#print-btn").addEventListener("click", () => {
+    const s = state.system;
+    $("#print-meta").textContent =
+      `${s ? `${s.host} · ` : ""}last ${state.window} · generated ${new Date().toLocaleString()}`;
+    window.print();
+  });
+  const resizeAll = () => { for (const c of Object.values(charts)) c.resize(); drawHeatmap(); };
+  window.addEventListener("beforeprint", resizeAll);
+  window.addEventListener("afterprint", resizeAll);
+  window.addEventListener("resize", drawHeatmap);
+  $("#heatmap-box").addEventListener("mousemove", heatTip);
+  $("#heatmap-box").addEventListener("mouseleave", () => { $("#heatmap-tip").hidden = true; });
+
+  applyTheme();
+  renderNotifyButton();
   setPlaceholderAll("loading…");
   loadSystem().finally(tick);
 })();

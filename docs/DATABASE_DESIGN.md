@@ -154,6 +154,15 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_events_open
 CREATE INDEX IF NOT EXISTS idx_runs_started ON collector_runs (started_at_ms);
 ```
 
+**As implemented (v1.0, `PRAGMA user_version = 3`).** The DDL above is schema v1 of this document. The code
+adds, in order: v2 — `samples.availability_text` (JSON of the per-group status, so `/samples/latest` can explain a
+`NULL`); v3 — `samples.cpu_per_core BLOB` (one unsigned byte per logical CPU, whole percent),
+`ctx_switches_ps REAL`, `interrupts_ps REAL`, `soft_interrupts_ps REAL`, `syscalls_ps REAL`,
+`process_count INTEGER` (D-031). Upgrades use `ALTER TABLE ... ADD COLUMN`; old rows keep `NULL`. A database
+from the prototype (whose `runs`/`episodes` tables never held usable data) has those two tables dropped and its
+`samples` kept. Measured size: 218 B/row with 12 cores → 25 MiB for 7 days at 5 s, 126 MiB at 1 s
+(`docs/evidence/measurements.md`).
+
 **Why `ts_ms` is the primary key.** It is unique by contract (one row per timestamp, §7.1), it is the only
 column every query ranges over, and in SQLite a `INTEGER PRIMARY KEY` is the rowid itself — so range scans and
 `ORDER BY ts_ms` use the table's B-tree with no secondary index. The cost is that duplicate timestamps must be

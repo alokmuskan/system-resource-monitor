@@ -12,7 +12,7 @@ from resmon.api.app import create_app
 from resmon.collector.metrics import Reading
 from resmon.collector.runner import CollectorStatus
 from resmon.storage import repository
-from resmon.storage.db import connect
+from resmon.storage.db import SCHEMA_VERSION, connect
 
 GIB = 1024**3
 SAMPLE_KEYS = {
@@ -20,6 +20,7 @@ SAMPLE_KEYS = {
     "mem_used_bytes", "mem_available_bytes", "mem_percent", "swap_used_bytes", "disk_read_bps",
     "disk_write_bps", "disk_space_used_bytes", "disk_space_total_bytes", "disk_space_percent",
     "net_sent_bps", "net_recv_bps", "availability",
+    "cpu_per_core", "ctx_switches_ps", "interrupts_ps", "soft_interrupts_ps", "syscalls_ps", "process_count",
 }
 
 
@@ -69,7 +70,7 @@ def test_health_in_serve_mode_is_ok_and_reports_stopped_collector(client) -> Non
     body = client.get("/api/v1/health").json()
     assert body["status"] == "ok"
     assert body["collector"]["state"] == "stopped" and body["collector"]["run_id"] is None
-    assert body["storage"]["schema_version"] == 2 and body["storage"]["writable"] is True
+    assert body["storage"]["schema_version"] == SCHEMA_VERSION and body["storage"]["writable"] is True
     assert body["thresholds"]["cpu_percent"] == 85.0
     assert body["metrics_available"]["cpu"] == "ok"
 

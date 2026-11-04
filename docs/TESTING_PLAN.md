@@ -74,7 +74,7 @@ Each case names its expected result so it can fail. IDs are referenced by `IMPLE
 | T-MET-05 | psutil raises `AccessDenied` for a metric | `availability` reason is `access_denied`, distinct from `unsupported` |
 | T-PERM-01 | Run on Windows without elevation | CPU/memory/disk/network populate; no admin prompt; documented in results |
 | T-ACC-01 | Write a known 512 MiB file in a measured interval | Reported disk write rate within ±10 % of `bytes / elapsed` (NFR-02) |
-| T-ACC-02 | Loopback transfer of a known 50 MiB payload | `net_recv_bps` + `net_sent_bps` within ±10 % of expected over the window (accounting for loopback counting, L-04) |
+| T-ACC-02 | Known-size network transfer: UDP to TEST-NET-1 (`192.0.2.1`) on Windows, loopback on Linux | `net_sent_bps` within ±10 % of the on-wire size over the window. Received bytes need a second host and are not verifiable offline (L-04, D-033) |
 | T-ACC-03 | Compare idle CPU with Task Manager (30 s average) | Values within 5 percentage points of each other; discrepancy recorded either way |
 
 `T-ACC-*` are manual and machine-dependent. They are documented as **comparison checks**, not absolute truths:
@@ -243,7 +243,7 @@ default — and never wait.
 | `--cpu <percent> --seconds N` | Spawns worker threads spinning for the target share, then stops | T-ANOM-01/02, demo |
 | `--memory <MiB> --seconds N` | Allocates and touches memory, then releases | T-ANOM-01 |
 | `--disk <MiB> --seconds N` | Writes a temporary file with fsync cadence | T-ACC-01, T-ANOM-01 |
-| `--net <MiB> --seconds N` | Loopback transfer | T-ACC-02 |
+| `net --mib M --seconds N [--via testnet\|loopback]` | Network transfer (TEST-NET-1 UDP default on Windows) | T-ACC-02 |
 
 It must clean up its temporary files and exit non-zero on unexpected failure, so a CI-style script can rely on
 it. It is **not** shipped as part of the application package.
@@ -323,34 +323,48 @@ Filled in during Phases 1–7. Format: one row per case, with the evidence locat
 
 | Case | Phase | Result | Evidence (command / test / screenshot) | Notes |
 |---|---|---|---|---|
-| T-MET-01…05 | 1 | — | | |
-| T-RATE-01…08 | 1 | — | | |
-| T-COL-01…08 | 1–2 | — | | |
-| T-PERM-01 | 1 | — | | |
-| T-ACC-01…03 | 1–3 | — | | |
-| T-DB-01…09 | 2 | — | | |
-| T-REPO-01…06 | 2 | — | | |
-| T-ANOM-01…12 | 3 | — | | |
-| T-API-01…13 | 4 | — | | |
-| T-UI-01…13 | 5 | — | | |
-| T-E2E-01…05 | 5–7 | — | | |
-| T-PERF-01…03 | 2/4/5 | — | | |
-| T-START-01 | 4 | — | | |
-| T-ROB-01…04 | 2–7 | — | | |
-| T-SETUP-01 | 7 | — | | |
-| T-PLAT-01…03 | 1/5 | — | | |
-| T-PROC-01, T-EXP-01 | 6 | — | | Gated on OE-01 / OE-02 being implemented |
+| T-MET-01…05 | 1 | Pass | `tests/test_metrics.py` (capture: ok / unsupported / access_denied / error), `test_kernel_and_calibrate.py::test_real_source_reports_kernel_group` | `unsupported` and `access_denied` are distinct statuses |
+| T-RATE-01…08 | 1 | Pass | `tests/test_rates.py` (first tick, gap, dt ≤ 0, counter reset, ceiling, non-finite), kernel-counter rates in `test_kernel_and_calibrate.py` | |
+| T-COL-01…08 | 1–2 | Pass | `tests/test_collector.py` (rows per tick, monotonic `ts_ms`, run record, shutdown, restart gap row) | AC-07 across restarts added in v1.0 (D-034) |
+| T-PERM-01 | 1 | Pass | Every run in `docs/evidence/measurements.md` was made from a **non-elevated** shell (`IsUserAnAdmin() == False`); all metric groups `ok`, process table read | |
+| T-ACC-01 | 1–3 | Pass | `docs/evidence/measurements.md`: 512 MiB written + fsync → 512.3 MiB integrated (+0.1 %) | Background writes subtracted using the median of the preceding 9 s |
+| T-ACC-02 | 1–3 | Pass (sent) / not verifiable (received) | `docs/evidence/measurements.md`: 200.0 MiB UDP to TEST-NET-1 → 206.1 MiB vs. 206.0 MiB on the wire (+0.0 %) | Loopback is invisible on Windows 11 (L-04 corrected, D-033); received bytes need a second host |
+| T-ACC-03 | 1–3 | Pass | `docs/evidence/measurements.md`: CPU 30 s average psutil 6.0 % vs. typeperf `% Processor Time` 6.1 % (Task Manager's `% Processor Utility` 3.7 %); available RAM 2.81 vs. 2.81 GiB | typeperf used as the scriptable stand-in for Task Manager (same counters) |
+| T-DB-01…09 | 2 | Pass | `tests/test_storage.py`, `test_kernel_and_calibrate.py` (v2→v3 migration); T-DB-03 hard kill and T-DB-04 size in `docs/evidence/measurements.md` | |
+| T-REPO-01…06 | 2 | Pass | `tests/test_storage.py` (bucketing, NULL stays NULL, overlap filters, guarded close, p95 nearest rank) | |
+| T-ANOM-01…12 | 3 | Pass | `tests/test_anomaly.py` (20 deterministic sequences incl. "one injected overload → exactly one episode"), `test_collector.py::test_injected_cpu_overload_becomes_one_persisted_episode` | Live: 25 s all-core load → exactly one critical CPU episode |
+| T-API-01…13 | 4 | Pass | `tests/test_api.py`, `tests/test_export.py`, `test_kernel_and_calibrate.py::test_cores_endpoint` | Error envelope, 404/503 paths, ≤ 1200 points, OpenAPI lists all endpoints |
+| T-UI-01, 08, 09, 10, 11, 12 | 5 | Pass (manual) | Headless Edge screenshots during development; `docs/images/` | Live data, threshold lines, anomaly bands + banner, line breaks at gaps, window switching, binary units, `aria-label` on every canvas |
+| T-UI-02, 03, 06, 13 | 5 | See `docs/evidence/ui-states.md` | Headless screenshots of each state | |
+| T-UI-04, 05, 07 | 5 | Not run as a recorded case | — | 07 (disconnected → automatic recovery) is step 10–11 of `docs/DEMO.md`; 04/05 need a stalled/unwritable collector |
+| T-E2E-01 | 5–7 | Pass (review) | `index.html`/`app.js` load only `/static/...`; Chart.js vendored | Swagger UI at `/docs` uses a CDN and is not part of the dashboard |
+| T-E2E-02 | 5–7 | Pass | `docs/evidence/measurements.md`: p95 age when a 5 s poller first sees a sample 4831 ms (18 polls) | target 7500 ms |
+| T-E2E-03 | 5–7 | Pass | `docs/evidence/measurements.md` hard-kill case: rows before the kill are still present after restart (129 → 129) | |
+| T-E2E-04 | 5–7 | Pass | `docs/evidence/measurements.md`: whole app 0.664 % of one core while polled | |
+| T-E2E-05 | 5–7 | Pass (by design) | The collector is independent of HTTP clients; each request opens a read-only connection | |
+| T-PERF-01 | 2/4/5 | Pass | `docs/evidence/measurements.md`: 0.182 % at 5 s, 0.572 % at 1 s (whole process CPU) | |
+| T-PERF-02 | 2/4/5 | Pass | `docs/evidence/measurements.md`: `/samples` 1 h at 1 s p95 77.1 ms | |
+| T-PERF-03 | 2/4/5 | Not run | — | Client-side timing not instrumented |
+| T-START-01 | 4 | Pass | `docs/evidence/measurements.md`: 5.88 s at 5 s, 1.66 s at 1 s | |
+| T-ROB-01 | 2–7 | Pass | `tests/test_robustness.py::test_failing_metric_does_not_stop_collection` | |
+| T-ROB-02, 03 | 2–7 | Not run | — | Locked DB / disk full: write-error path exists (`write_errors`, health `degraded`) but no recorded case |
+| T-ROB-04 | 2–7 | Pass | `tests/test_robustness.py` (refusal with exit code 3; stale run repaired) | Implemented in v1.0 with a correction to D-023 |
+| T-SETUP-01 | 7 | Not run (pip install needs network; README steps exercised on this machine) | Fresh virtual environment, `pip install -r requirements.txt`, `resmon probe` | |
+| T-PLAT-01 | 1/5 | Pass | Windows 11 26300, all groups `ok`; L-04 re-measured and corrected | |
+| T-PLAT-02 | 1/5 | Pass (simulated) | `tests/test_metrics.py` `NotImplementedError` → `unsupported`; UI state in `docs/evidence/ui-states.md` | No macOS machine available |
+| T-PLAT-03 | 1/5 | Not run | — | Linux not re-measured for v1.0 |
+| T-PROC-01, T-EXP-01 | 6 | Pass | `tests/test_processes.py`, `tests/test_export.py` | |
 
 **Recorded measurements (must be filled with real values, not plans):**
 
 | Metric | Target | Measured | Date |
 |---|---|---|---|
-| Collector overhead (T-PERF-01) | ≤ 1.0 % of one core | — | — |
-| DB growth (T-DB-04) | < 40 MB at 7 days at the default; < 150 MB at 1 s | — | — |
-| API p95, 1 h window (T-PERF-02) | ≤ 150 ms | — | — |
-| First sample (T-START-01) | ≤ one interval + 1 s (≈6 s at the default) | — | — |
-| UI freshness p95 (T-E2E-02) | ≤ 1.5 × refresh | — | — |
-| Idle app CPU (T-E2E-04) | ≤ 2 % of one core | — | — |
+| Collector overhead (T-PERF-01) | ≤ 1.0 % of one core | 0.182 % at 5 s; 0.572 % at 1 s | 2026-11-04 |
+| DB growth (T-DB-04) | < 40 MB at 7 days at the default; < 150 MB at 1 s | 218.3 B/row → 25.2 MiB at 5 s; 125.9 MiB at 1 s | 2026-11-04 |
+| API p95, 1 h window (T-PERF-02) | ≤ 150 ms | 77.1 ms | 2026-11-04 |
+| First sample (T-START-01) | ≤ one interval + 1 s (≈6 s at the default) | 5.88 s | 2026-11-04 |
+| UI freshness p95 (T-E2E-02) | ≤ 1.5 × refresh | 4831 ms | 2026-11-04 |
+| Idle app CPU (T-E2E-04) | ≤ 2 % of one core | 0.664 % | 2026-11-04 |
 
 ---
 
