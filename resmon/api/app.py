@@ -35,6 +35,7 @@ from resmon.api.demo import DemoData
 from resmon.api.metrics import router as metrics_router
 from resmon.api.metrics import token_from_env
 from resmon.api.routes import ApiError, router
+from resmon.collector.breakdowns import BreakdownMonitor
 from resmon.collector.processes import ProcessMonitor
 from resmon.collector.runner import CollectorStatus, host_facts
 from resmon.config import Config
@@ -118,6 +119,7 @@ def create_app(
     alert_test_limiter: AlertTestLimiter | None = None,
     thresholds: ThresholdManager | None = None,
     metrics_token: str | None = None,
+    breakdowns: BreakdownMonitor | None = None,
 ) -> FastAPI:
     config = config or Config()
     auth = auth if auth is not None else AuthManager.from_env()
@@ -149,6 +151,8 @@ def create_app(
     app.state.collector = collector or CollectorStatus()
     app.state.started_monotonic = time.monotonic()
     app.state.processes = processes
+    # Live per-volume / per-adapter snapshots (v2 Phase 5); None in serve mode.
+    app.state.breakdowns = breakdowns
     app.state.auth = auth
     app.state.alerts = alert_service
     app.state.thresholds = threshold_manager

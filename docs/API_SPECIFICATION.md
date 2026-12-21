@@ -68,6 +68,8 @@ by the contract test T-API-09, which asserts the presence and required fields of
 | 19 | DELETE | `/api/v1/thresholds` | Remove the override and restore configured values (owner only) | on Reset |
 | 20 | POST | `/api/v1/thresholds/preview` | Read-only history replay of current vs. proposed values (owner only) | on Preview |
 | 21 | GET | `/metrics` | Prometheus text exposition, off by default (§4.12; not part of the JSON API) | never; scraped by Prometheus |
+| 22 | GET | `/api/v1/volumes` | Live used/total space per local volume (§4.13; not stored) | every P-04 |
+| 23 | GET | `/api/v1/interfaces` | Live send/receive rate per network adapter (§4.13; not stored) | every P-04 |
 
 Deliberately absent: other mutation endpoints (pause/resume is OE-06), history delete endpoints (pruning is a CLI/ops
 concern), per-process endpoints (OE-01), and export endpoints (OE-02) when not enabled. Mutations exist only for
@@ -748,6 +750,50 @@ small queries (newest sample, sample row count, open episode count).
 - Labels are limited to `version` and `metric` (the five fixed group names). No host, path, interface, or process
   name appears in the body.
 - `resmon_collector_running` uses the same running/stalled/stopped rule as `/api/v1/health`.
+
+### 4.13 `GET /api/v1/volumes` and `GET /api/v1/interfaces` — live breakdowns (v2 Phase 5)
+
+Current snapshots only, kept in memory by two helper threads in `resmon run` (`resmon/collector/breakdowns.py`).
+Nothing is written to the database. The aggregate totals in `Sample` stay unchanged and remain the chart source.
+Both routes follow the normal access rules: `locked` → `401 unauthorized`; `demo` → fixed fictional volumes and
+adapters (real mount paths and adapter names never reach a guest); `open`/`owner` → the real host.
+
+`state` is one of `ok`, `warming_up` (no snapshot yet), `not_collecting` (no collector in this process, e.g.
+`resmon serve`; `reason` says how to start one), `unsupported`, `access_denied`, or `error` (the whole list could
+not be read; `reason` is the exception type). Both always return `200`; the list is empty unless `state` is `ok` or,
+for interfaces, `warming_up` with adapters listed.
+
+```json
+{
+  "state": "ok", "reason": null,
+  "sampled_at_ms": 1797889168912, "stride_s": 150.0, "skipped": 0,
+  "volumes": [
+    {"device": "C:\\", "fstype": "NTFS", "total_bytes": 258399531008, "used_bytes": 232685064192,
+     "available_bytes": 25714466816, "used_percent": 90.0}
+  ]
+}
+```
+
+- `stride_s` = 30 × `collector.interval_ms` (C-03); volumes are rescanned at that stride.
+- `skipped` counts mounts that failed or reported zero size. Optical drives are skipped without being read.
+- Sorted by `device`, case-insensitive.
+
+```json
+{
+  "state": "ok", "reason": null, "sampled_at_ms": 1797889173942, "interval_ms": 5000,
+  "interfaces": [
+    {"name": "Wi-Fi", "sent_bps": 968.7, "recv_bps": 43939.7, "availability": "ok"},
+    {"name": "Tailscale", "sent_bps": null, "recv_bps": null, "availability": "warming_up"}
+  ]
+}
+```
+
+- Rates are bytes/s over the measured interval with the total-network guards: no baseline for that adapter →
+  `null` + `warming_up`; `dt <= 0` or `dt > gap_factor × interval` → `null` + `gap`; counter went backwards →
+  `0.0` (RC-09). An adapter that disappears is dropped; when it returns it warms up again.
+- Sorted by `name`, case-insensitive. Adapter rates can double-count VPN/virtual traffic, and Windows does not
+  count loopback traffic (L-04).
+- `/api/v1/system` keeps its startup `volumes` and `interfaces` fields for compatibility.
 
 ---
 

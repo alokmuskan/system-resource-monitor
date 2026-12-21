@@ -35,3 +35,17 @@ hour (CPU 75 % for 3 samples, rest 10 %), one open `static_threshold` CPU event,
 | Demo guest | Auth on, `public_demo = "sample"`, real configuration available | Meta `owner only`; note `Sign in as owner to edit thresholds for this host.`; content hidden; browser resource entries contain no `/api/v1/thresholds` or `/api/v1/alerts` request; `/api/v1/health` shows fixed sample thresholds (CPU 85, memory 90, rates 20/5 MiB/s, trigger 3, clear 5, margin 5 % / 0.2) |
 | Mobile and light theme | 390 px viewport, light theme, preview table visible | Page width equals viewport (390 px); panel client and scroll width both 356 px (no panel overflow); single-column fields; preview table scrolls inside `.table-scroll` (wrapper 330 px, table 420 px); Preview/Save/Reset buttons fit in one row; no browser errors |
 | Responsive regression found and fixed | Preview table visible at 390 px before CSS fix | The preview table's grid item expanded past the panel (`panelScrollWidth` 433 px, layout viewport 450 px). Added `min-width: 0` on form children and `#threshold-preview-wrap` plus `max-width: 100%` on its `.table-scroll`; the re-check above shows 356 px panel width and a 390 px page width |
+
+## v2 Phase 5 storage by volume and network by adapter (headless Edge, 2026-12-22)
+
+Temporary screenshots were used for review and are not kept in the repository. Host: 2 local NTFS volumes
+(C: 90.0 %, D: 49.2 %) and 7 adapters.
+
+| Case | State | Observed |
+|---|---|---|
+| `resmon run`, dark theme, 1280 px | Live snapshots | Panels 09 and 10 side by side; C: bar critical (90.0 %), D: accent (49.2 %); meta `checked 03:09:28 · every 150 s`; adapter meta `7 adapters · every 5 s · live only, not stored`; `vEthernet (WSL (Hyper-V firewall))` wraps inside its cell |
+| `resmon run`, light theme | Same | Colours follow the light palette; footnote on VPN/virtual double counting and Windows loopback is visible |
+| `resmon run`, 390 px (inside a 390 px iframe, because headless Edge enforces a 496 px minimum window) | Same | Both panels full width; long adapter names wrap; no horizontal overflow; Used/Total/Use columns fit |
+| First adapter read | `state = warming_up` | API lists adapters with `null` rates and availability `warming_up`; the next read (5 s) has numbers (`Wi-Fi` 968.7 / 43 939.7 B/s) |
+| `resmon serve`, dark theme | `state = not_collecting` | Both panels show `Live breakdowns need the collector on this machine. Start with python -m resmon run.`; no table; no `0` values |
+| Demo guest, light theme | Auth on, `public_demo = "sample"` | Volumes `/`, `/data`, `/var/log`, `/mnt/backup` (32.8–89.0 %); adapters `eth0`, `lo`, `wg0`, `wlan0`; `wlan0` reads `measuring…`; no real mount or adapter name in the page |

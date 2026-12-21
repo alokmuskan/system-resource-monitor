@@ -102,9 +102,10 @@ login (`RESMON_AUTH_PASSWORD`), signed sessions, and public sample demo mode (`a
 **Phase 2 is implemented:** optional webhook and email alert delivery (`[alerts]`, schema v4), off by default.
 **Phase 3 is implemented:** the dashboard threshold editor with saved overrides in `app_settings` (schema v5),
 source reporting, history replay preview, and live application without a restart. **Phase 4 is implemented:** an
-optional Prometheus `GET /metrics` endpoint (`[metrics] enabled`, `RESMON_METRICS_TOKEN`), off by default. These
+optional Prometheus `GET /metrics` endpoint (`[metrics] enabled`, `RESMON_METRICS_TOKEN`), off by default.
+**Phase 5 is implemented:** live per-volume storage and per-adapter network tables (OE-04), in memory only. These
 are additive and stay off unless configured, so the **v1.0.0** scope and defaults above still describe local use.
-The later phases (per-volume/per-adapter views, capacity forecasting and HTML reports, `resmon watch`,
+The later phases ( capacity forecasting and HTML reports, `resmon watch`,
 `resmon init`, container-aware metrics, multi-host) are **not implemented yet**. When a later v2 phase lands,
 update this specification first.
 
@@ -217,7 +218,7 @@ Identifiers are stable and referenced by `SYSTEM_ARCHITECTURE.md`, `API_SPECIFIC
 | OE-01 | Top-5 processes by CPU and by RSS with share of total (CPU/RSS only) | Turns "which resource" into "which process" | Process enumeration cost and `AccessDenied` handling | 6 |
 | OE-02 | CSV/JSON export of a time range for the course report | Reusable evidence in the report | Low | 6 |
 | OE-03 | Per-core CPU breakdown (stacked or small multiples) | Shows imbalance the total hides | Adds payload size and chart count | 6 |
-| OE-04 | Per-interface network breakdown | Explains loopback/virtual-adapter inflation (L-04) | Naming/duplication confusing | 6 |
+| OE-04 | Per-interface network breakdown | Explains loopback/virtual-adapter inflation (L-04) | Naming/duplication confusing | 6 — **done in v2 Phase 5** as a live view (§6.6), no per-interface history |
 | OE-05 | Threshold-only alert delivery (desktop notification or webhook) | Demonstrates eventing | Introduces outbound network + secrets | 7 |
 | OE-06 | Pause/resume collection from the dashboard | Convenient demo control | Needs a state endpoint + UI state | 7 |
 | OE-07 | Adaptive sampling (fast when anomalies are active) | Interesting scheduling trade-off | Makes intervals irregular → complicates rates and bucketing | 7 |
@@ -373,6 +374,17 @@ needs an owner session. Demo and locked guests always get `401`. The body uses t
 (`text/plain; version=0.0.4`), reports only current values from the newest sample, omits unavailable values instead
 of writing `0`, and uses only the `version` and fixed `metric` group labels. NFR-10 is unchanged: the endpoint is
 inbound only and makes no outbound call. Operator guide: [`PROMETHEUS.md`](PROMETHEUS.md).
+
+### 6.6 v2 Phase 5 live per-volume and per-adapter views
+
+No new config key. In `resmon run`, two daemon threads separate from the collector keep current snapshots:
+adapter counters every `collector.interval_ms`, volumes every C-03 stride (30 intervals). A hung or slow mount can
+delay only the volume list, never a sample. Nothing is stored: the sample schema (v5) and database size are
+unchanged, and per-interface history stays out of scope until a measured storage plan exists. `resmon serve`
+reports `state = "not_collecting"` because it may serve a database recorded on another machine. Demo guests get
+fixed fictional volumes and adapters. Adapter rates follow the total-network guards (RC-04, RC-08, RC-09).
+Measured extra CPU for the two threads: 0.04–0.09 % of one core at 5 s and about 0.5 % at 1 s, where most of the
+cost is the Windows per-adapter counter call (`docs/evidence/measurements.md`).
 
 ## 7. Units, timestamps, and data conventions
 

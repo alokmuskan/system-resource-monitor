@@ -201,6 +201,22 @@ figure.
 
 `boot_time()` distinguishes "collector was down" from "the machine rebooted".
 
+### 2.7 Live breakdowns — per volume and per adapter (v2 Phase 5, not stored)
+
+| Property | Volumes | Adapters |
+|---|---|---|
+| Requirement | OE-04 / ROADMAP_V2 §7 | OE-04 / ROADMAP_V2 §7 |
+| psutil calls | `disk_partitions(all=False)`, then `disk_usage(mountpoint)` per mount | `net_io_counters(pernic=True)` |
+| Formula | `used_percent = used / total × 100`, one decimal; `available_bytes = free` | `(bytes_now − bytes_prev) / dt`, per adapter name |
+| Cadence | Every C-03 stride (30 × interval), own thread | Every collector interval, own thread |
+| Guards | Optical (`cdrom` in `opts`) skipped unread; a failing or zero-size mount is skipped and counted; a failing partition list → `state` error/access_denied | First reading or a new adapter → `null`; `dt <= 0` or `dt > gap_factor × interval` → `null` (gap); negative delta → `0.0` (counter reset); a failing call → `state` error/access_denied |
+| Stored | No | No |
+
+Caveats: `free` on Linux excludes root-reserved blocks, so `used + available` can be less than `total`.
+Adapter rates include virtual adapters (VPN, WSL/Hyper-V, Bluetooth), so a VPN tunnel and the physical adapter can
+both count the same bytes. Windows does not count loopback traffic (L-04), so `Loopback Pseudo-Interface 1` reads
+`0 B/s`. On Windows the per-adapter call costs about 4.7 ms, which dominates this feature's CPU time.
+
 ---
 
 ## 3. Sampling cadence

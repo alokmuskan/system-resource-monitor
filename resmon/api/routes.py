@@ -36,6 +36,7 @@ from resmon.api.auth import (
     request_session,
     session_cookie,
 )
+from resmon.collector.breakdowns import not_collecting_payloads
 from resmon.collector.runner import CollectorStatus
 from resmon.config import Config
 from resmon.replay import replay
@@ -545,6 +546,37 @@ def api_processes(request: Request) -> dict[str, Any]:
         raise ApiError(503, "not_ready", "first process scan still running")
     return {**snapshot, "age_ms": max(0, _now_ms() - snapshot["ts_ms"]),
             "refresh_ms": int(monitor.refresh_s * 1000)}
+
+
+# --------------------------------------------------------------------------------------
+# 8d. GET /api/v1/volumes and /api/v1/interfaces  (v2 Phase 5, live only)
+# --------------------------------------------------------------------------------------
+
+
+def _breakdown_payload(request: Request, kind: str) -> dict[str, Any]:
+    mode = request_mode(request)
+    if mode == "locked":
+        raise ApiError(401, "unauthorized", "login required")
+    if mode == "demo":
+        demo = request.app.state.demo
+        return demo.volumes_payload() if kind == "volumes" else demo.interfaces_payload()
+    monitor = request.app.state.breakdowns
+    if monitor is None:
+        volumes, interfaces = not_collecting_payloads(_config(request).collector.interval_ms)
+        return volumes if kind == "volumes" else interfaces
+    return monitor.volumes_payload() if kind == "volumes" else monitor.interfaces_payload()
+
+
+@router.get("/volumes")
+def api_volumes(request: Request) -> dict[str, Any]:
+    """Live per-volume occupancy, rescanned every C-03 stride; never stored."""
+    return _breakdown_payload(request, "volumes")
+
+
+@router.get("/interfaces")
+def api_interfaces(request: Request) -> dict[str, Any]:
+    """Live per-adapter send/receive rates, refreshed every interval; never stored."""
+    return _breakdown_payload(request, "interfaces")
 
 
 # --------------------------------------------------------------------------------------

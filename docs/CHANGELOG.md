@@ -10,6 +10,32 @@ labelled explicitly, because a version number that implies working software when
 
 ## [Unreleased]
 
+### Added — v2 Phase 5: per-volume storage and per-adapter network views
+
+- **Live breakdowns:** `resmon/collector/breakdowns.py` adds `BreakdownMonitor` with two daemon threads separate
+  from the collector. Per-adapter byte counters are read every interval and turned into bytes/s with the same
+  guards as the total network rates: first reading `null`, a gap `null`, a counter reset `0.0`. Local volumes are
+  scanned every C-03 stride (30 intervals). Optical drives are skipped without being read; failing or zero-size
+  mounts are skipped and counted. A hung mount stalls only the volume thread.
+- **API:** `GET /api/v1/volumes` (`sampled_at_ms`, `stride_s`, `skipped`, `volumes[]` with device, fstype,
+  total/used/available bytes, used percent) and `GET /api/v1/interfaces` (`sampled_at_ms`, `interval_ms`,
+  `interfaces[]` with name, sent/recv bytes/s, availability). Both always return `200` with a `state` field:
+  `ok`, `warming_up`, `not_collecting` (`resmon serve`), `unsupported`, `access_denied`, or `error`. Locked guests
+  get `401`; demo guests get fixed sample volumes and adapters. `/api/v1/system` is unchanged.
+- **Dashboard:** new **09 Storage by volume** (used, total, usage bar that turns critical at 90 % or more) and
+  **10 Network by adapter** (sent, received) panels, with captions, binary units, `unavailable` / `measuring…`
+  instead of `0`, and a note on VPN/virtual double counting and Windows loopback. Alert delivery, Thresholds, and
+  Window statistics are renumbered 11 to 13. Checked with headless Edge in light and dark themes, at 1280 px and at
+  a true 390 px width (no horizontal overflow), in `run`, `serve`, and demo states.
+- **No storage change:** nothing is written to the database; the schema stays at v5.
+- **Measured:** the two threads used 0.039 % of one core at the default 5 s interval and 0.469 % at 1 s (process
+  CPU over 120 s, real psutil). Thread-time counters gave 0.091 % and 0.495 %. At 5 s the collector plus breakdowns
+  stay well under NFR-01's 1.0 %. The Windows per-adapter call costs about 4.7 ms and dominates this cost.
+- **Tests:** `tests/test_breakdowns.py` adds 14 tests: volume filtering, failure states, the C-03 stride, adapter
+  rates (first null, numeric, gap, reset, new/vanished adapters), a protected adapter read, hung-mount isolation,
+  API `not_collecting`/live/demo/locked, no schema change, and OpenAPI listing. Full suite: 221 passed;
+  `ruff check .` clean.
+
 ### Added — v2 Phase 4: Prometheus metrics endpoint and Grafana example
 
 - **`GET /metrics`:** Prometheus text exposition (`text/plain; version=0.0.4; charset=utf-8`), off by default via

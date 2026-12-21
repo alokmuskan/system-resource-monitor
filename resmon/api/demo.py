@@ -318,6 +318,41 @@ class DemoData:
             "demo": True,
         }
 
+    def volumes_payload(self) -> dict[str, Any]:
+        """Fictional volumes; real mount paths never reach a guest (v2 Phase 5)."""
+        volumes = []
+        for device, fstype, total, used in (
+            ("/", "ext4", 64 * GIB, 21 * GIB),
+            ("/data", "ext4", 256 * GIB, 122 * GIB),
+            ("/var/log", "ext4", 64 * GIB, 18 * GIB),
+            ("/mnt/backup", "xfs", 1024 * GIB, 911 * GIB),
+        ):
+            volumes.append({
+                "device": device,
+                "fstype": fstype,
+                "total_bytes": total,
+                "used_bytes": used,
+                "available_bytes": total - used,
+                "used_percent": round(used * 100.0 / total, 1),
+            })
+        return {"state": "ok", "reason": None, "sampled_at_ms": self._clock(),
+                "stride_s": 30 * self.INTERVAL_MS / 1000, "volumes": volumes, "skipped": 0}
+
+    def interfaces_payload(self) -> dict[str, Any]:
+        """Fictional adapters with gently moving rates; no real adapter names."""
+        now = self._clock()
+        phase = (now // self.INTERVAL_MS) % 60 / 60 * 2 * math.pi
+        rows = [
+            {"name": "eth0", "sent_bps": round(180_000 + 60_000 * math.sin(phase), 1),
+             "recv_bps": round(1_400_000 + 400_000 * math.cos(phase), 1), "availability": "ok"},
+            {"name": "lo", "sent_bps": 2_048.0, "recv_bps": 2_048.0, "availability": "ok"},
+            {"name": "wg0", "sent_bps": round(24_000 + 8_000 * math.cos(phase), 1),
+             "recv_bps": round(96_000 + 30_000 * math.sin(phase), 1), "availability": "ok"},
+            {"name": "wlan0", "sent_bps": None, "recv_bps": None, "availability": "warming_up"},
+        ]
+        return {"state": "ok", "reason": None, "sampled_at_ms": now,
+                "interval_ms": self.INTERVAL_MS, "interfaces": rows}
+
     def processes_payload(self) -> dict[str, Any]:
         now = self._clock()
         top_cpu = [

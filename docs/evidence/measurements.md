@@ -161,3 +161,18 @@ Raw results:
  }
 }
 ```
+
+## v2 Phase 5 live breakdowns overhead (2026-12-22)
+
+Same laptop, real psutil, `BreakdownMonitor` alone (two threads; the main thread only sleeps). 2 local volumes,
+7 adapters (Wi-Fi, Tailscale, WSL/Hyper-V, Bluetooth, loopback, two "Local Area Connection*" virtual adapters).
+
+| Interval | Window | Process CPU | Share of one core | Thread-time counters |
+|---|---|---|---|---|
+| 5 s (default) | 120 s | 47 ms | 0.039 % | 0.091 % (109 ms over 24 adapter reads) |
+| 1 s | 120 s | 562 ms | 0.469 % | 0.495 % over 60 s (281 ms over 59 adapter reads) |
+
+Windows reports thread and process CPU time in 15.6 ms steps, so per-read figures are approximate; the window
+totals are the result. NFR-01 at 5 s: collector 0.182 % (above) plus breakdowns at most 0.091 % is about 0.27 % of one
+core, under 1.0 % (**PASS**). The per-adapter call is the main cost, about 4.7 ms each. The database is unchanged:
+nothing is stored.

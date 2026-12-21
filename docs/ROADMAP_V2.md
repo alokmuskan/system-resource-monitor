@@ -9,7 +9,7 @@
 | Target release | 2.0.0 |
 | Depends on | `PROJECT_SPECIFICATION.md`, `TECH_STACK.md`, `API_SPECIFICATION.md`, `DATABASE_DESIGN.md`, `DASHBOARD_SPECIFICATION.md` |
 
-**Planning document.** Phases 1, 2, 3, and 4 are implemented (2026-12-22). The remaining phases are planned. For
+**Planning document.** Phases 1 to 5 are implemented (2026-12-22). The remaining phases are planned. For
 current behavior, `PROJECT_SPECIFICATION.md` and `CHANGELOG.md` are the source of truth. This document defines the v2 scope
 changes, phase order, and acceptance conditions. When a phase is implemented, update the specification set and
 `CHANGELOG.md` with the exact behavior that landed.
@@ -43,7 +43,7 @@ is complete. v1.0.0 keeps its original scope.
 | 2 | Alert delivery outside the browser | P1 | Medium | **Done** (2026-12-22) | `Add webhook and email alert delivery` |
 | 3 | Threshold editor in the dashboard | P1 | Medium | **Done** (2026-12-22) | `Add dashboard threshold editor with history replay` |
 | 4 | Prometheus metrics endpoint | P1 | Low–medium | **Done** (2026-12-22) | `Add Prometheus metrics endpoint and Grafana example` |
-| 5 | Per-volume storage and per-adapter network views | P2 | Medium | Planned | `Add per-volume and per-adapter network views` |
+| 5 | Per-volume storage and per-adapter network views | P2 | Medium | **Done** (2026-12-22) | `Add per-volume and per-adapter network views` |
 | 6 | Capacity forecast and standalone HTML reports | P2 | Medium | Planned | `Add capacity forecast and HTML reports` |
 | 7 | `resmon watch` terminal view | P3 | Low | Planned | `Add resmon watch terminal view` |
 | 8 | `resmon init` setup wizard | P3 | Low | Planned | `Add resmon init setup wizard` |
@@ -53,7 +53,7 @@ is complete. v1.0.0 keeps its original scope.
 Priority: P0 = security or release blocker; P1 = high user value; P2 = strong product depth; P3 = small usability
 wins; Stretch = large or platform-specific work. Commit messages are drafts for the completed diff. After each
 phase, the assistant writes the final commit message based on the files and tests that actually landed. `git commit`
-runs only when the owner asks. Phases 1, 2, 3, and 4 are implemented; see `CHANGELOG.md` for the exact behavior and
+runs only when the owner asks. Phases 1 to 5 are implemented; see `CHANGELOG.md` for the exact behavior and
 `API_SPECIFICATION.md` for the session state names, alert endpoint shapes, threshold routes, and `/metrics` rules.
 
 ### 2.1 Common phase gate
@@ -424,14 +424,24 @@ request (30 s cache) or return unavailable with a clear reason.
 
 ### 7.3 Acceptance checklist
 
-- [ ] Fake psutil sources return multiple volumes and interfaces. First interface sample has `null` rates; later
+- [x] Fake psutil sources return multiple volumes and interfaces. First interface sample has `null` rates; later
       samples are numeric. Gap and counter-reset cases match total-network rules.
-- [ ] A failing mount or a protected adapter is skipped without failing other metrics or crashing.
-- [ ] Demo mode returns only sample volumes and adapter names.
-- [ ] Volumes sample at the C-03 stride; interface snapshot refresh stays within the existing polling behavior.
-- [ ] Dashboard tables render normal, empty, unavailable, and demo states in light and dark themes.
-- [ ] Collector overhead remains within NFR-01 at the default interval; measure and record it.
-- [ ] No sample-table schema change and no database size increase from interface history.
+- [x] A failing mount or a protected adapter is skipped without failing other metrics or crashing.
+- [x] Demo mode returns only sample volumes and adapter names.
+- [x] Volumes sample at the C-03 stride; interface snapshot refresh stays within the existing polling behavior.
+- [x] Dashboard tables render normal, empty, unavailable, and demo states in light and dark themes.
+- [x] Collector overhead remains within NFR-01 at the default interval; measure and record it.
+- [x] No sample-table schema change and no database size increase from interface history.
+
+**Implementation note (2026-12-22).** `resmon/collector/breakdowns.py` adds `BreakdownMonitor`, which runs two daemon
+threads separate from the collector: `resmon-interfaces` (every interval) and `resmon-volumes` (every C-03 stride).
+A hung mount stalls only the volume thread (tested). Adapter rates reuse `rates._rate`, with per-adapter baselines
+and the total-network gap rule. `psutil.net_io_counters(pernic=True)` raises as a whole, not per adapter, so a
+protected adapter makes the whole list `access_denied`/`error` without touching other metrics. `GET /api/v1/volumes`
+and `GET /api/v1/interfaces` always return `200` with a `state` field. In `serve` mode the state is
+`not_collecting`: this is the roadmap's "return unavailable with a clear reason" option, chosen because `serve` may
+show a database from another machine. Measured extra CPU: 0.04–0.09 % of one core at 5 s and about 0.5 % at 1 s.
+See `API_SPECIFICATION.md` §4.13, `RESOURCE_COLLECTION.md` §2.7, `DASHBOARD_SPECIFICATION.md` §16, and D-039.
 
 **Commit message after completion:** `Add per-volume and per-adapter network views`
 

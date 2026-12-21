@@ -296,6 +296,15 @@ owner session also works; demo guests never get it. On Render, add `RESMON_METRI
 variable and point Prometheus at the `https://` service URL. Scrape configuration, metric list, and the Grafana
 import steps are in [`PROMETHEUS.md`](PROMETHEUS.md).
 
+#### Storage by volume and network by adapter (v2 Phase 5)
+
+No setting is needed. `resmon run` starts two small helper threads next to the collector: per-adapter counters every
+interval and a volume scan every 30 intervals. They only keep a live snapshot in memory for `GET /api/v1/volumes` and
+`GET /api/v1/interfaces`; nothing is written to the database. A slow network mount can delay only the volume list.
+`resmon serve` and `resmon collect` do not run them; the dashboard then says the breakdowns need the collector on
+this machine. On Render the tables show the server's own volumes and adapters, and demo guests see fixed sample
+names only.
+
 ### 3.4 Validation
 
 Invalid configuration fails **at startup**, before any collection:

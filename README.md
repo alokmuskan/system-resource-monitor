@@ -36,10 +36,10 @@ load can take 30–60 seconds, and its SQLite history resets when Render restart
 network, OE-06 pause/resume, OE-07 adaptive sampling, OE-08/09 (out of scope for v1.0).
 
 **v2 progress:** Phase 1 (owner login and public sample demo mode), Phase 2 (webhook and email alert delivery),
-Phase 3 (dashboard threshold editor with history replay), and Phase 4 (Prometheus metrics endpoint) are done. The
-remaining phases are per-volume and per-adapter views, capacity forecast and HTML reports, `resmon watch`, `resmon init`,
+Phase 3 (dashboard threshold editor with history replay), Phase 4 (Prometheus metrics endpoint), and Phase 5
+(live per-volume and per-adapter views) are done. The remaining phases are capacity forecast and HTML reports, `resmon watch`, `resmon init`,
 container-aware metrics, and multi-host monitoring. See [`docs/ROADMAP_V2.md`](docs/ROADMAP_V2.md) for scope,
-order, and acceptance tests. The full test suite is 207 tests.
+order, and acceptance tests. The full test suite is 221 tests.
 
 ### Measured on the development laptop (12 logical CPUs, Windows 11)
 
@@ -152,6 +152,14 @@ names, paths, interfaces, or process names. Demo guests never get it. Scrape con
 importable Grafana dashboard ([`docs/examples/grafana-resmon.json`](docs/examples/grafana-resmon.json)) are in
 [`docs/PROMETHEUS.md`](docs/PROMETHEUS.md).
 
+### Storage by volume and network by adapter
+
+In `resmon run` the dashboard adds **Storage by volume** (used, total, and a usage bar for each local volume,
+rechecked every 30 intervals) and **Network by adapter** (send and receive rate for each adapter, every interval).
+They come from `GET /api/v1/volumes` and `GET /api/v1/interfaces`, are live only, and are never stored, so the
+database does not grow. Adapter rates can double-count VPN/virtual adapters, and Windows does not count loopback
+traffic. `resmon serve` shows "needs the collector on this machine"; demo guests see sample volumes and adapters.
+
 **Live demo:** [https://resmon-ztd2.onrender.com/](https://resmon-ztd2.onrender.com/) — overview page, dashboard, docs and API on the hosted server.
 
 **Demo script:** follow [`docs/DEMO.md`](docs/DEMO.md) — 14 steps, about 5 minutes, written so anyone can run it.
@@ -235,7 +243,7 @@ OS counters --> collector thread (psutil) --> SQLite (WAL: samples, anomaly_even
 ```text
 resmon/
   collector/   metrics.py (psutil -> Snapshot), rates.py (counters -> bytes/s), runner.py (cadence + thread),
-               processes.py (top processes, OE-01)
+               processes.py (top processes, OE-01), breakdowns.py (live per-volume / per-adapter views)
   anomaly/     rules.py (threshold / z-score arithmetic), detector.py (episode state machine)
   storage/     db.py (connections, schema, migration), repository.py (every SQL statement)
   api/         app.py, routes.py, schemas.py, metrics.py (Prometheus /metrics), static/ (landing, dashboard, docs, shared site.css/site.js,
@@ -265,7 +273,7 @@ Start with the specification; it wins every disagreement.
 | [`DEPLOYMENT.md`](docs/DEPLOYMENT.md) | Install, configuration, operations, troubleshooting |
 | [`PROMETHEUS.md`](docs/PROMETHEUS.md) | `/metrics` access rules, metric list, Prometheus scrape config, Grafana import |
 | [`IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md), [`TESTING_PLAN.md`](docs/TESTING_PLAN.md) | Phases and test catalogue |
-| [`ROADMAP_V2.md`](docs/ROADMAP_V2.md) | v2 phases, settings, and acceptance checklists (Phases 1–4 done; later phases planned) |
+| [`ROADMAP_V2.md`](docs/ROADMAP_V2.md) | v2 phases, settings, and acceptance checklists (Phases 1–5 done; later phases planned) |
 | [`TECH_STACK.md`](docs/TECH_STACK.md), [`DECISIONS.md`](docs/DECISIONS.md), [`CHANGELOG.md`](docs/CHANGELOG.md) | Why, what was decided, what changed |
 
 ## Platform support

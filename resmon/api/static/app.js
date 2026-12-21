@@ -1423,6 +1423,93 @@
       `${p.process_count} processes · scanned every ${p.refresh_ms / 1000} s in ${p.scan_ms} ms · CPU as share of the whole machine`;
   }
 
+  // ---------------------------------------------------------------- volumes and adapters (v2 Phase 5)
+  const BREAKDOWN_STATE_TEXT = {
+    warming_up: "first reading in progress…",
+    not_collecting: "Live breakdowns need the collector on this machine. Start with python -m resmon run.",
+    unsupported: "unavailable: not supported on this platform",
+    access_denied: "unavailable: access denied",
+    error: "unavailable: the last reading failed",
+  };
+
+  function breakdownCell(text, cls) {
+    const td = document.createElement("td");
+    td.textContent = text;
+    if (cls) td.className = cls;
+    return td;
+  }
+
+  // Shows the note instead of the table when there is nothing honest to list. Returns true if
+  // the table should be filled.
+  function breakdownState(r, key, listKey, emptyText) {
+    const note = $(`#${key}-note`);
+    const table = $(`#${key}-table`);
+    const meta = $(`#${key}-meta`);
+    const body = r && r.ok ? r.body : null;
+    let message = null;
+    if (!body) message = "unavailable: the server did not answer";
+    else if (body.state !== "ok" && !(body.state === "warming_up" && body[listKey].length)) {
+      message = BREAKDOWN_STATE_TEXT[body.state] || `unavailable: ${body.reason || body.state}`;
+    } else if (!body[listKey].length) message = emptyText;
+    note.textContent = message || "";
+    note.hidden = !message;
+    table.hidden = Boolean(message);
+    if (!body || !body.sampled_at_ms) meta.textContent = "";
+    return message ? null : body;
+  }
+
+  function renderVolumes(r) {
+    const body = breakdownState(r, "volumes", "volumes", "No accessible local volumes found.");
+    if (!body) return;
+    $("#volumes-table tbody").replaceChildren(...body.volumes.map((v) => {
+      const tr = document.createElement("tr");
+      const name = breakdownCell(v.device);
+      name.title = v.fstype ? `${v.device} (${v.fstype})` : v.device;
+      tr.append(name, breakdownCell(fmtBytes(v.used_bytes), "num"), breakdownCell(fmtBytes(v.total_bytes), "num"));
+      const use = document.createElement("td");
+      if (v.used_percent == null) {
+        use.textContent = "unavailable";
+        use.className = "unavailable";
+      } else {
+        const wrap = document.createElement("div");
+        wrap.className = "usage";
+        const bar = document.createElement("span");
+        bar.className = v.used_percent >= 90 ? "usage-bar high" : "usage-bar";
+        bar.setAttribute("aria-hidden", "true");
+        const fill = document.createElement("span");
+        fill.style.width = `${Math.min(100, Math.max(0, v.used_percent))}%`;
+        bar.appendChild(fill);
+        const text = document.createElement("span");
+        text.className = "usage-text";
+        text.textContent = fmtPct(v.used_percent);
+        wrap.append(bar, text);
+        use.appendChild(wrap);
+      }
+      tr.appendChild(use);
+      return tr;
+    }));
+    const skipped = body.skipped ? ` · ${body.skipped} skipped` : "";
+    $("#volumes-meta").textContent =
+      `checked ${fmtClock(body.sampled_at_ms)} · every ${Math.round(body.stride_s)} s${skipped}`;
+  }
+
+  function renderAdapters(r) {
+    const body = breakdownState(r, "adapters", "interfaces", "No network adapters reported.");
+    if (!body) return;
+    const rate = (v, a) => (v != null ? fmtRate(v) : a === "warming_up" ? "measuring…" : "unavailable");
+    $("#adapters-table tbody").replaceChildren(...body.interfaces.map((x) => {
+      const tr = document.createElement("tr");
+      const name = breakdownCell(x.name);
+      name.title = x.name;
+      const cls = (v) => (v == null ? "num unavailable" : "num");
+      tr.append(name, breakdownCell(rate(x.sent_bps, x.availability), cls(x.sent_bps)),
+        breakdownCell(rate(x.recv_bps, x.availability), cls(x.recv_bps)));
+      return tr;
+    }));
+    $("#adapters-meta").textContent =
+      `${body.interfaces.length} adapters · every ${body.interval_ms / 1000} s · live only, not stored`;
+  }
+
   // ---------------------------------------------------------------- downloads (OE-02)
   function updateDownloads(from, to) {
     const base = `${API}/export?from=${from}&to=${to}`;
@@ -1502,8 +1589,10 @@
       getJSON("summary", `/summary?from=${from}&to=${to}`),
       state.system && state.system.processes_enabled ? getJSON("processes", "/processes") : Promise.resolve(null),
       getJSON("cores", `/cores?from=${from}&to=${to}&columns=${heatColumns()}`),
+      getJSON("volumes", "/volumes"),
+      getJSON("interfaces", "/interfaces"),
     ]);
-    const [health, latest, series, events, summary, processes, cores] = results.map((r) => (r.status === "fulfilled" ? r.value : null));
+    const [health, latest, series, events, summary, processes, cores, volumes, interfaces] = results.map((r) => (r.status === "fulfilled" ? r.value : null));
     const anyOk = results.some((r) => r.status === "fulfilled" && r.value && (r.value.ok || r.value.skipped || r.value.status === 404));
 
     if (!anyOk) {
@@ -1540,6 +1629,8 @@
     renderUptime();
     if (summary && summary.ok) renderSummary(summary.body);
     if (!processes || !processes.skipped) renderProcesses(processes);
+    if (!volumes || !volumes.skipped) renderVolumes(volumes);
+    if (!interfaces || !interfaces.skipped) renderAdapters(interfaces);
     updateDownloads(from, to);
     renderStatus(false);
     if (state.auth && state.auth.mode !== "demo" && state.auth.mode !== "locked"

@@ -25,6 +25,7 @@ from pathlib import Path
 from resmon import __version__
 from resmon.alerts import AlertDispatcher, AlertService
 from resmon.api.schemas import sample_payload
+from resmon.collector.breakdowns import BreakdownMonitor
 from resmon.collector.metrics import PsutilSource, Reading, SystemClock
 from resmon.collector.processes import ProcessMonitor
 from resmon.collector.runner import (
@@ -227,7 +228,8 @@ def _stop_collector(loop: SamplingLoop, write_err: Callable[[str], None]) -> int
 def _serve(config: Config, collector: CollectorStatus | None,
            write_err: Callable[[str], None], processes: ProcessMonitor | None = None,
            alerts: AlertService | None = None,
-           thresholds: ThresholdManager | None = None) -> int:
+           thresholds: ThresholdManager | None = None,
+           breakdowns: BreakdownMonitor | None = None) -> int:
     """Run Uvicorn in the main thread; it owns SIGINT/SIGTERM and returns on Ctrl+C."""
     import uvicorn
 
@@ -236,7 +238,7 @@ def _serve(config: Config, collector: CollectorStatus | None,
 
     try:
         app = create_app(config, collector=collector, processes=processes, alerts=alerts,
-                         thresholds=thresholds)
+                         thresholds=thresholds, breakdowns=breakdowns)
     except AuthConfigError as exc:
         write_err(f"error: {exc}")
         return exc.exit_code
@@ -271,10 +273,16 @@ def cmd_run(args: argparse.Namespace, config: Config, *, write_err: Callable[[st
         return loop
     if dispatcher is not None:
         dispatcher.start()
+    # Live per-volume / per-adapter views (v2 Phase 5): own threads, so a slow mount never
+    # delays a sample. Only `run` has them; `serve` may show a database from another machine.
+    breakdowns = BreakdownMonitor(interval_ms=config.collector.interval_ms,
+                                  gap_factor=config.collector.gap_factor)
+    breakdowns.start()
     try:
         server_rc = _serve(config, loop.status, write_err, processes, alerts=alerts,
-                           thresholds=thresholds)
+                           thresholds=thresholds, breakdowns=breakdowns)
     finally:
+        breakdowns.stop()
         collector_rc = _stop_collector(loop, write_err)
         if dispatcher is not None:
             dispatcher.stop()

@@ -182,9 +182,36 @@
       <div id="event-detail" class="detail" hidden></div>
     </section>
 
+    <section class="panel breakdown volumes-panel" aria-labelledby="volumes-title">
+      <div class="events-head">
+        <h2 id="volumes-title"><span class="fig-index">09</span>Storage by volume</h2>
+        <span id="volumes-meta" class="muted"></span>
+      </div>
+      <p id="volumes-note" class="muted empty-state" hidden></p>
+      <table id="volumes-table" class="breakdown-table" hidden>
+        <caption class="visually-hidden">Used and total space for each local volume, live</caption>
+        <thead><tr><th scope="col">Volume</th><th scope="col" class="num">Used</th><th scope="col" class="num">Total</th><th scope="col" class="usage-col">Use</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </section>
+
+    <section class="panel breakdown adapters-panel" aria-labelledby="adapters-title">
+      <div class="events-head">
+        <h2 id="adapters-title"><span class="fig-index">10</span>Network by adapter</h2>
+        <span id="adapters-meta" class="muted"></span>
+      </div>
+      <p id="adapters-note" class="muted empty-state" hidden></p>
+      <table id="adapters-table" class="breakdown-table" hidden>
+        <caption class="visually-hidden">Send and receive rate for each network adapter, live</caption>
+        <thead><tr><th scope="col">Adapter</th><th scope="col" class="num">Sent</th><th scope="col" class="num">Received</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <p class="note breakdown-foot">Adapter rates can double-count traffic that passes through VPN or virtual adapters. Windows does not count loopback traffic.</p>
+    </section>
+
     <section class="panel alerts-panel" id="alerts-panel" aria-labelledby="alerts-title">
       <div class="events-head">
-        <h2 id="alerts-title"><span class="fig-index">09</span>Alert delivery</h2>
+        <h2 id="alerts-title"><span class="fig-index">11</span>Alert delivery</h2>
         <span id="alerts-meta" class="muted">loading…</span>
       </div>
       <p id="alerts-demo-note" class="alerts-note" hidden>Sign in as owner to manage alert delivery and see delivery history for this host.</p>
@@ -221,7 +248,7 @@
 
     <section class="panel thresholds-panel" id="thresholds-panel" aria-labelledby="thresholds-title">
       <div class="events-head">
-        <h2 id="thresholds-title"><span class="fig-index">10</span>Thresholds</h2>
+        <h2 id="thresholds-title"><span class="fig-index">12</span>Thresholds</h2>
         <span id="thresholds-meta" class="muted">loading…</span>
       </div>
       <p id="thresholds-demo-note" class="alerts-note" hidden>Sign in as owner to edit thresholds for this host.</p>
@@ -364,7 +391,7 @@
 
     <section class="panel summary" aria-labelledby="summary-title">
       <div class="events-head">
-        <h2 id="summary-title"><span class="fig-index">11</span>Window statistics</h2>
+        <h2 id="summary-title"><span class="fig-index">13</span>Window statistics</h2>
         <div class="downloads" aria-label="Download this window">
           <span class="muted">Download:</span>
           <a id="dl-samples" href="#" download>samples CSV</a>

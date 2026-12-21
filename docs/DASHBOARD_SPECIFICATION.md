@@ -513,3 +513,29 @@ State rules:
 - In print/PDF output the panel stays, but the interactive controls and action line are hidden.
 - On narrow screens the field grids collapse to two columns, then one column below 460 px; the preview table
   scrolls inside `.table-scroll`; buttons wrap without overlapping text.
+
+## 16. v2 Phase 5: storage by volume and network by adapter
+
+Two half-width lower panels after **08 Anomaly events**: **09 Storage by volume** and **10 Network by adapter**.
+Alert delivery, Thresholds, and Window statistics are renumbered 11, 12, and 13. Below 1040 px both panels take the
+full width.
+
+| Panel | Columns | Meta line |
+|---|---|---|
+| Storage by volume | Volume (mono, wraps), Used, Total (binary units), Use (bar + percent; bar turns critical at ≥ 90 %) | `checked HH:MM:SS · every 150 s[ · N skipped]` |
+| Network by adapter | Adapter (mono, wraps), Sent, Received (binary units per second) | `N adapters · every 5 s · live only, not stored` |
+
+Both tables use `table-layout: fixed`, a visually hidden `<caption>`, and `scope="col"` headers. Long names wrap
+(`overflow-wrap: anywhere`), so a 390 px screen has no horizontal overflow. The adapter panel always shows the
+double-counting / Windows loopback note.
+
+State rules (both panels fetch on every poll; the endpoints read only an in-memory snapshot):
+
+| `state` from the API | Shown |
+|---|---|
+| `ok` with rows | Table. A missing value reads `unavailable`; an adapter still warming up reads `measuring…`; never `0` |
+| `ok` with no rows | `No accessible local volumes found.` / `No network adapters reported.` |
+| `warming_up` | `first reading in progress…` (the adapter table shows once adapters are listed) |
+| `not_collecting` | `Live breakdowns need the collector on this machine. Start with python -m resmon run.` |
+| `unsupported`, `access_denied`, `error`, or no answer | `unavailable: …` with the reason |
+| Demo guest | The fixed sample volumes and adapters from the API; no real names |

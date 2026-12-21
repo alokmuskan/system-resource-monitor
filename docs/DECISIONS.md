@@ -912,6 +912,33 @@ token is static; rotating it means changing the environment variable and restart
 
 ---
 
+## D-039 — v2 live breakdowns: helper threads, no storage, `serve` reports not collecting
+
+**Date.** 2026-12-22 · **Status.** Accepted
+
+**Context.** v2 Phase 5 shows each volume and network adapter separately. The roadmap required that a slow mount
+never blocks sampling and that nothing grows the database. It left open whether to run the breakdowns inside the
+collector tick or separately, and what `serve` mode should return.
+
+**Decision.** `BreakdownMonitor` owns two daemon threads, separate from the collector thread. Adapters are read
+every interval, and volumes are scanned every C-03 stride (30 intervals). With separate threads, a hung network
+mount stalls only the volume list; with a single helper thread it would also freeze adapter rates. Snapshots stay in
+memory and are replaced whole, so readers never see half a list. Adapter rates reuse `rates._rate` and the
+total-network gap rule, so a reset, gap, or first reading behaves exactly like the totals. Optical drives are
+skipped without being read, because a read can spin up or block the drive. `resmon serve` returns
+`state = "not_collecting"` instead of scanning on request: `serve` can show a database copied from another machine,
+and listing the server's own disks next to that history would be misleading. Only `resmon run` starts the monitor.
+
+**Consequences.** (+) No schema change and no database growth. (+) Sampling cadence is unaffected by mounts.
+(+) Demo guests get only fictional names. (−) No history per volume or adapter; the totals stay the chart source.
+(−) On Windows the per-adapter counter call costs about 4.7 ms, so at a 1 s interval the threads add about 0.5 % of
+one core. NFR-01 sets its limit at the default 5 s interval, where they add 0.04–0.09 %.
+
+**Related.** OE-04, L-04, C-03, NFR-01, `ROADMAP_V2.md` Phase 5, `API_SPECIFICATION.md` §4.13,
+`RESOURCE_COLLECTION.md` §2.7, `DASHBOARD_SPECIFICATION.md` §16.
+
+---
+
 ## Open decisions (none remaining)
 
 All six items raised during the documentation phase are now closed. `PROJECT_SPECIFICATION.md` §13 keeps the
