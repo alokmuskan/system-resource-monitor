@@ -139,6 +139,9 @@ select {
 .tool:hover { border-color: var(--ink); color: var(--ink); }
 .tool[aria-pressed="true"] { border-color: var(--brand); color: var(--brand-text); }
 .tool:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+.tool:disabled { opacity: 0.55; cursor: not-allowed; }
+.auth-tool { border-color: var(--brand); color: var(--brand-text); }
+.auth-tool:hover { border-color: var(--brand); color: var(--ink); }
 
 /* ---------------------------------------------------------------- notices */
 .dash-notices {
@@ -159,6 +162,34 @@ select {
 }
 .dashboard-note a { color: var(--brand-text); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }
 .dashboard-note a:hover { color: var(--ink); }
+.demo-banner {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 9px 12px;
+  border: 1px solid var(--soft-border);
+  border-left: 3px solid var(--brand);
+  border-radius: 3px;
+  background: var(--soft);
+  color: var(--ink-2);
+  font-size: 0.76rem;
+  line-height: 1.55;
+}
+.demo-banner strong {
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+.demo-banner a {
+  color: var(--brand-text);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 .banner {
   display: flex;
   align-items: center;
@@ -176,6 +207,7 @@ select {
   line-height: 1.55;
 }
 .banner.critical { border-left-color: var(--crit); }
+.demo-mode .dashboard-note { border-left-color: var(--brand); }
 .banner button {
   border: 0;
   background: transparent;

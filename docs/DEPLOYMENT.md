@@ -6,7 +6,7 @@
 | Version | 0.1.0 |
 | Depends on | `TECH_STACK.md` (stack, dependency policy), `PROJECT_SPECIFICATION.md` P-01…P-32, `DATABASE_DESIGN.md` §9, `API_SPECIFICATION.md` §1 |
 | Implements | NFR-05, NFR-09, NFR-10, NFR-11, AC-10 |
-| Last updated | 2026-10-25 |
+| Last updated | 2026-12-22 |
 
 Scope of "deployment" here: **installing and running the tool on one machine**, where the machine is the one
 being monitored. There is no server fleet, no container orchestration, and no cloud account. The project is a
@@ -116,6 +116,7 @@ ui_refresh_ms = 5000          # P-04; effective poll rate = max(this, interval_m
 max_points = 1200             # P-10
 docs_enabled = true           # /api/docs (Swagger UI) and /openapi.json
 expose_processes = false      # OE-01: top processes + event attribution (or run with --processes). Names and PIDs only, never command lines
+public_demo = "off"           # v2 Phase 1: "off" or "sample" fixed sample data for logged-out visitors (requires RESMON_AUTH_PASSWORD)
 
 [anomaly]
 trigger_samples = 3           # P-18
@@ -162,9 +163,33 @@ level = "INFO"
 | `RESMON_DB_PATH` | `storage.path` | Keep history on another drive; run a throwaway demo DB |
 | `RESMON_HOST` | `api.host` | Bind elsewhere (see §7 security note) |
 | `RESMON_PORT` | `api.port` | Port already in use |
+| `RESMON_PUBLIC_DEMO` | `api.public_demo` | `sample` serves fixed sample data to logged-out visitors; needs a password |
 | `RESMON_LOG_LEVEL` | `logging.level` | `DEBUG` while diagnosing a platform issue |
+| `RESMON_AUTH_PASSWORD` | (environment-only secret) | Enable owner login. Minimum 8 characters. Unset = auth off |
+| `RESMON_SESSION_SECRET` | (environment-only secret) | Sign sessions. Minimum 32 characters when auth is on; unset = random per process |
 
-Only these four exist on purpose. Everything else belongs in the file, where it is documented and visible.
+`RESMON_AUTH_PASSWORD` and `RESMON_SESSION_SECRET` are secrets and stay out of `config.toml`. All other settings
+belong in the file, where they are documented and visible.
+
+#### Owner login and public sample demo
+
+Local use remains open when no password is set. For a shared or hosted deployment:
+
+```bash
+export RESMON_AUTH_PASSWORD="choose-a-long-password"
+export RESMON_SESSION_SECRET="choose-a-long-random-secret-at-least-32-chars"
+export RESMON_PUBLIC_DEMO=sample
+python -m resmon run --host 0.0.0.0 --port 8000
+```
+
+- With auth on and demo off, `/dashboard`, the data APIs, `/api/docs`, and `/openapi.json` need owner login at
+  `/login`. Guests are redirected or get `401 unauthorized`.
+- With `RESMON_PUBLIC_DEMO=sample`, logged-out guests see a read-only dashboard and API backed by a temporary
+  fictional sample SQLite database. Toasts/notifications are disabled. Signing in shows the real host data.
+- Set `RESMON_SESSION_SECRET` on Render so sessions survive a restart. Render terminates HTTPS, so the session
+  cookie gets the `Secure` flag from the forwarded HTTPS scheme.
+- `/api/v1/health` always returns 200 for Render health checks, but a logged-out response with auth on contains only
+  `status` and `app_version`.
 
 ### 3.4 Validation
 
@@ -173,6 +198,7 @@ Invalid configuration fails **at startup**, before any collection:
 | Invalid | Behavior |
 |---|---|
 | `interval_ms < 500` or `> 10000` | Exit 2 with "collector.interval_ms must be between 500 and 10000, got 100" |
+| `public_demo` not `off` or `sample` | Exit 2 with "api.public_demo must be 'off' or 'sample'" |
 | Unknown key | Warning listing the key; startup continues (typos in optional keys should not block a demo, but must not pass silently) |
 | Unwritable `storage.path` directory | Exit 2 with the path and the OS error |
 | `port` in use | Exit 1 with "port 8000 already in use (try RESMON_PORT=8001)" |
@@ -350,14 +376,16 @@ supervisor around a process that already manages its collector thread.
 | Topic | Position |
 |---|---|
 | Default bind | `127.0.0.1` — reachable only from the local machine |
-| Authentication | None, by design. The API is read-only and exposes host utilization data |
-| Changing the bind | `RESMON_HOST=0.0.0.0` is possible but **unsafe on any shared or public network**: it publishes machine telemetry and system metadata without authentication. If remote viewing is genuinely needed, put it behind an SSH tunnel (`ssh -L 8000:127.0.0.1:8000 host`) rather than exposing the port |
-| Secrets | None are used or stored |
+| Authentication | Optional single-owner login (v2 Phase 1). Auth is off unless `RESMON_AUTH_PASSWORD` is set. Without it, the API is read-only and exposes host telemetry to anyone who can reach it |
+| Public demo mode | `api.public_demo = "sample"` (or `RESMON_PUBLIC_DEMO=sample`) requires auth to be on and serves a temporary fictional sample database to guests. Real host data, paths, and process names are not returned to guests |
+| Changing the bind | `RESMON_HOST=0.0.0.0` with auth off is **unsafe on any shared or public network**: it publishes machine telemetry and system metadata. Use owner login (and preferably the sample demo for guests) or an SSH tunnel (`ssh -L 8000:127.0.0.1:8000 host`) |
+| Secrets | Optional `RESMON_AUTH_PASSWORD` and `RESMON_SESSION_SECRET` (environment-only). Passwords are hashed in memory with PBKDF2; sessions use signed `HttpOnly` cookies; secrets never appear in logs or API responses |
 | Files served | Only `resmon/api/static/`; no path from a request is resolved to a filesystem path |
 | SQL | Parameterised only; no string-built queries |
 | Outbound traffic | None at runtime (NFR-10); the overview, dashboard and static `/docs` pages load no external assets. The single exception is `/api/docs`, whose Swagger UI assets come from a CDN — it is separate from the static documentation page. Set `api.docs_enabled = false` for a strictly offline session, or use `/openapi.json` instead (`API_SPECIFICATION.md` §1) |
 | Privileges | None required; the tool never modifies system settings (RC-12) |
-| Process data | Opt-in (OE-01): `--processes` or `api.expose_processes = true`. Only process **name, PID, CPU and RSS** are collected; command lines, usernames and paths are never read, so the exposure is what Task Manager shows any local user |
+| Process data | Opt-in (OE-01): `--processes` or `api.expose_processes = true`. Only process **name, PID, CPU and RSS** are collected; command lines, usernames and paths are never read, so the exposure is what Task Manager shows any local user. Public demo guests get fictional `demo-*` process rows only |
+| CSRF and login limits | State-changing requests from an owner session require `X-Resmon-CSRF`; login allows 10 failed attempts per client per minute, then `429` with `Retry-After`. Sessions expire after 7 days |
 
 ---
 

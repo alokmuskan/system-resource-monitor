@@ -226,12 +226,17 @@ def _serve(config: Config, collector: CollectorStatus | None,
     import uvicorn
 
     from resmon.api.app import create_app
+    from resmon.api.auth import AuthConfigError
 
-    app = create_app(config, collector=collector, processes=processes)
+    try:
+        app = create_app(config, collector=collector, processes=processes)
+    except AuthConfigError as exc:
+        write_err(f"error: {exc}")
+        return exc.exit_code
     host, port = config.api.host, config.api.port
     shown = "127.0.0.1" if host in ("0.0.0.0", "::") else host
     write_err(f"dashboard: http://{shown}:{port}/   (Ctrl+C to stop)")
-    if host not in ("127.0.0.1", "localhost", "::1"):
+    if host not in ("127.0.0.1", "localhost", "::1") and not app.state.auth.enabled:
         write_err("warning: the API has no authentication and is reachable from the network")
     server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning",
                                            access_log=False))

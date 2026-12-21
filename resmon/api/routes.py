@@ -14,10 +14,18 @@ from collections.abc import Iterator
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from resmon import export
 from resmon.anomaly.detector import static_limits
+from resmon.api.auth import (
+    SESSION_COOKIE,
+    AuthManager,
+    cookie_is_secure,
+    request_mode,
+    request_session,
+    session_cookie,
+)
 from resmon.collector.runner import CollectorStatus
 from resmon.config import Config
 from resmon.storage import repository
@@ -37,12 +45,20 @@ MAX_EVENTS = 1000
 
 
 class ApiError(Exception):
-    def __init__(self, status: int, code: str, message: str, details: Any = None) -> None:
+    def __init__(
+        self,
+        status: int,
+        code: str,
+        message: str,
+        details: Any = None,
+        headers: dict[str, str] | None = None,
+    ) -> None:
         super().__init__(message)
         self.status = status
         self.code = code
         self.message = message
         self.details = details
+        self.headers = headers
 
 
 def _now_ms() -> int:
@@ -53,9 +69,22 @@ def _config(request: Request) -> Config:
     return request.app.state.config
 
 
+def _client_key(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
+
+
 def get_con(request: Request) -> Iterator[sqlite3.Connection]:
+    mode = request_mode(request)
+    if mode == "locked":
+        raise ApiError(401, "unauthorized", "login required")
+    if mode == "demo":
+        demo = request.app.state.demo
+        demo.ensure_current()
+        db_path = demo.path
+    else:
+        db_path = _config(request).storage.path
     try:
-        con = connect_readonly(_config(request).storage.path)
+        con = connect_readonly(db_path)
     except StorageUnavailable as exc:
         raise ApiError(503, "storage_unavailable", str(exc)) from exc
     try:
@@ -67,6 +96,95 @@ def get_con(request: Request) -> Iterator[sqlite3.Connection]:
 
 
 ReadConnection = Annotated[sqlite3.Connection, Depends(get_con)]
+
+
+# --------------------------------------------------------------------------------------
+# 0. Auth and session endpoints (v2 Phase 1)
+# --------------------------------------------------------------------------------------
+
+
+@router.get("/auth/session")
+def api_auth_session(request: Request) -> dict[str, Any]:
+    """Public session state used by the site and dashboard to render the right mode."""
+    auth: AuthManager = request.app.state.auth
+    session = request_session(request)
+    return {
+        "mode": request_mode(request),
+        "authenticated": session is not None,
+        "auth_enabled": auth.enabled,
+        "demo_enabled": bool(request.app.state.demo_enabled),
+        "csrf_token": session["csrf"] if session else None,
+    }
+
+
+@router.post("/auth/login")
+async def api_auth_login(request: Request) -> JSONResponse:
+    auth: AuthManager = request.app.state.auth
+    if not auth.enabled:
+        raise ApiError(400, "auth_disabled", "authentication is not enabled")
+    content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
+    if content_type != "application/json":
+        raise ApiError(400, "invalid_request", "send a JSON body")
+    try:
+        body = await request.json()
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise ApiError(400, "invalid_request", "invalid JSON body") from exc
+    password = body.get("password") if isinstance(body, dict) else None
+    if not isinstance(password, str) or password == "":
+        raise ApiError(400, "invalid_request", "password is required")
+
+    client = _client_key(request)
+    retry = auth.retry_after(client)
+    if retry:
+        raise ApiError(
+            429,
+            "rate_limited",
+            "too many login attempts",
+            {"retry_after_s": retry},
+            headers={"Retry-After": str(retry)},
+        )
+    if not auth.verify_password(password):
+        auth.record_failure(client)
+        raise ApiError(401, "unauthorized", "invalid password")
+
+    auth.clear_failures(client)
+    existing = session_cookie(request)
+    if existing:
+        auth.revoke_cookie(existing)
+    cookie_value, csrf, max_age = auth.create_session()
+    response = JSONResponse({
+        "ok": True,
+        "mode": "owner",
+        "csrf_token": csrf,
+        "expires_in_s": max_age,
+    })
+    response.set_cookie(
+        key=SESSION_COOKIE,
+        value=cookie_value,
+        max_age=max_age,
+        path="/",
+        secure=cookie_is_secure(request),
+        httponly=True,
+        samesite="lax",
+    )
+    return response
+
+
+@router.post("/auth/logout")
+def api_auth_logout(request: Request) -> JSONResponse:
+    auth: AuthManager = request.app.state.auth
+    if not auth.enabled:
+        raise ApiError(400, "auth_disabled", "authentication is not enabled")
+    auth.revoke_cookie(session_cookie(request))
+    response = JSONResponse({"ok": True})
+    response.delete_cookie(
+        key=SESSION_COOKIE,
+        path="/",
+        secure=cookie_is_secure(request),
+        httponly=True,
+        samesite="lax",
+    )
+    return response
 
 
 def _range(from_ms: int | None, to_ms: int | None, default_span_ms: int) -> tuple[int, int]:
@@ -87,6 +205,11 @@ def _range(from_ms: int | None, to_ms: int | None, default_span_ms: int) -> tupl
 @router.get("/health")
 def api_health(request: Request) -> dict[str, Any]:
     """Liveness and degradation report (FR-20). Always 200; ``status`` carries the verdict."""
+    mode = request_mode(request)
+    if mode == "locked":
+        return {"status": "ok", "app_version": request.app.version}
+    if mode == "demo":
+        return request.app.state.demo.health_payload()
     config = _config(request)
     status: CollectorStatus = request.app.state.collector
     db_path = config.storage.path
@@ -185,6 +308,11 @@ def api_health(request: Request) -> dict[str, Any]:
 @router.get("/system")
 def api_system(request: Request) -> dict[str, Any]:
     """Static host facts captured once at startup (§4.2)."""
+    mode = request_mode(request)
+    if mode == "locked":
+        raise ApiError(401, "unauthorized", "login required")
+    if mode == "demo":
+        return request.app.state.demo.system_payload()
     return request.app.state.system
 
 
@@ -217,8 +345,10 @@ def api_samples(
 ) -> dict[str, Any]:
     """Historical series, bucketed so that it never exceeds ``max_points`` (FR-09, P-10)."""
     config = _config(request)
+    mode = request_mode(request)
     from_v, to_v = _range(from_ms, to_ms, WINDOWS_MS["5m"])
-    interval = config.collector.interval_ms
+    interval = (request.app.state.demo.INTERVAL_MS if mode == "demo"
+                else config.collector.interval_ms)
     max_points = config.api.max_points
     bucket_ms = repository.choose_bucket_ms(
         from_v, to_v, interval_ms=interval, max_points=max_points, requested=bucket)
@@ -331,7 +461,13 @@ def api_processes(request: Request) -> dict[str, Any]:
 
     Disabled unless the server was started with ``--processes`` / ``api.expose_processes``,
     because process names are visible to anyone who can reach the API (SYSTEM_ARCHITECTURE §9).
+    Demo mode returns fictional process rows instead of real process names.
     """
+    mode = request_mode(request)
+    if mode == "locked":
+        raise ApiError(401, "unauthorized", "login required")
+    if mode == "demo":
+        return request.app.state.demo.processes_payload()
     monitor = request.app.state.processes
     if monitor is None:
         raise ApiError(404, "not_found", "process data is disabled; start with --processes "
@@ -364,7 +500,15 @@ def api_export(
         raise ApiError(400, "invalid_range" if "range" in str(exc) or "from" in str(exc)
                        else "invalid_parameter", str(exc)) from exc
     assert from_ms is not None and to_ms is not None
-    db_path = _config(request).storage.path
+    mode = request_mode(request)
+    if mode == "locked":
+        raise ApiError(401, "unauthorized", "login required")
+    if mode == "demo":
+        demo = request.app.state.demo
+        demo.ensure_current()
+        db_path = demo.path
+    else:
+        db_path = _config(request).storage.path
     try:
         connect_readonly(db_path).close()  # fail fast with 503 before streaming starts
     except StorageUnavailable as exc:

@@ -38,7 +38,7 @@ is complete. v1.0.0 keeps its original scope.
 
 | # | Phase | Priority | Effort | Status | Commit message after completion |
 |---|---|---|---|---|---|
-| 1 | Login and public sample demo mode | P0 | Medium | Planned | `Add owner login and public sample demo mode` |
+| 1 | Login and public sample demo mode | P0 | Medium | **Done** (2026-12-22) | `Add owner login and public sample demo mode` |
 | 2 | Alert delivery outside the browser | P1 | Medium | Planned | `Add webhook and email alert delivery` |
 | 3 | Threshold editor in the dashboard | P1 | Medium | Planned | `Add dashboard threshold editor with history replay` |
 | 4 | Prometheus metrics endpoint | P1 | Low–medium | Planned | `Add Prometheus metrics endpoint and Grafana example` |
@@ -52,7 +52,8 @@ is complete. v1.0.0 keeps its original scope.
 Priority: P0 = security or release blocker; P1 = high user value; P2 = strong product depth; P3 = small usability
 wins; Stretch = large or platform-specific work. Commit messages are drafts for the completed diff. After each
 phase, the assistant writes the final commit message based on the files and tests that actually landed. `git commit`
-runs only when the owner asks.
+runs only when the owner asks. Phase 1 is implemented; see `CHANGELOG.md` for the exact behavior and `API_SPECIFICATION.md`
+for the session state names.
 
 ### 2.1 Common phase gate
 
@@ -105,7 +106,7 @@ Three access modes:
 | `GET /login` | Login form. Redirects to `/dashboard` when already signed in. |
 | `POST /api/v1/auth/login` | Checks the password and sets the session cookie. |
 | `POST /api/v1/auth/logout` | Clears the session cookie. Requires owner session. |
-| `GET /api/v1/auth/session` | Public. Returns `mode` (`open`, `owner`, or `demo`), `auth_enabled`, and `demo_enabled`. |
+| `GET /api/v1/auth/session` | Public. Returns `mode` (`open`, `owner`, `demo`, or `locked`), `authenticated`, `auth_enabled`, `demo_enabled`, and the CSRF token for an owner session. |
 | `/api/v1/health` | Always returns HTTP 200 for Render health checks. Unauthenticated response exposes only `status` and `app_version`, or the demo health payload in demo mode. |
 
 All existing API routes and `/api/docs` use the access mode. `/`, `/docs`, and static assets stay public. The `/login`
@@ -125,15 +126,15 @@ page uses the same site CSS as the rest of the app.
 
 ### 3.4 Acceptance checklist
 
-- [ ] With no auth env vars, v1 behavior and tests are unchanged.
-- [ ] With auth on and demo off, `/dashboard` redirects to `/login`; every API route returns 401 in the error envelope.
-- [ ] With auth on and demo on, guests can open `/dashboard`, see the demo banner, and get only sample data from every
+- [x] With no auth env vars, v1 behavior and tests are unchanged.
+- [x] With auth on and demo off, `/dashboard` redirects to `/login`; every API route returns 401 in the error envelope.
+- [x] With auth on and demo on, guests can open `/dashboard`, see the demo banner, and get only sample data from every
       endpoint. A test checks that the real host name and a known real process name never appear in guest responses.
-- [ ] Owner login shows real data on `/dashboard`; logout returns to demo mode.
-- [ ] `/api/v1/health` returns 200 without login.
-- [ ] Wrong password, too many attempts, missing CSRF header, tampered cookie, and expired cookie are rejected.
-- [ ] Demo generation works without a real database and does not create files under `data/`.
-- [ ] `/`, `/docs`, and static assets load without login in both modes.
+- [x] Owner login shows real data on `/dashboard`; logout returns to demo mode.
+- [x] `/api/v1/health` returns 200 without login.
+- [x] Wrong password, too many attempts, missing CSRF header, tampered cookie, and expired cookie are rejected.
+- [x] Demo generation works without a real database and does not create files under `data/`.
+- [x] `/`, `/docs`, and static assets load without login in both modes.
 
 ### 3.5 Risks and notes
 

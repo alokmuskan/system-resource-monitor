@@ -55,9 +55,13 @@ by the contract test T-API-09, which asserts the presence and required fields of
 | 6 | GET | `/api/v1/events/{id}` | One episode with full `detail` | on marker click |
 | 7 | GET | `/api/v1/summary` | Min/avg/max/p95 per metric over a window (report numbers) | on demand |
 | 8 | GET | `/` and `/static/*` | Dashboard assets (not part of the JSON API) | browser |
+| 9 | GET | `/api/v1/auth/session` | Current access mode and CSRF token for an owner session | once at load and after login |
+| 10 | POST | `/api/v1/auth/login` | Owner login with a JSON password body | on the login page |
+| 11 | POST | `/api/v1/auth/logout` | End the owner session (CSRF header required) | on Sign out |
 
-Deliberately absent: mutation endpoints (pause/resume is OE-06), delete endpoints (pruning is a CLI/ops
-concern), authentication endpoints, per-process endpoints (OE-01), export endpoints (OE-02).
+Deliberately absent: other mutation endpoints (pause/resume is OE-06), delete endpoints (pruning is a CLI/ops
+concern), per-process endpoints (OE-01), and export endpoints (OE-02) when not enabled. Authentication endpoints
+exist only for the single-owner login described in §4.9.
 
 ---
 
@@ -484,6 +488,38 @@ Per-logical-core CPU over a range for the heatmap: `from`/`to` as in §4.4 (defa
 Unknown paths → the `Error` envelope with `404 not_found`, not an HTML error page, for `/api/*`; a plain 404
 is acceptable for non-API paths.
 
+### 4.9 Authentication and public sample demo mode (v2 Phase 1)
+
+Authentication is off when `RESMON_AUTH_PASSWORD` is unset. Local single-user behavior is then unchanged. When the
+password is set (minimum 8 characters), access uses one of four modes returned by `GET /api/v1/auth/session`:
+
+| Mode | Meaning | `/dashboard` | Other `/api/v1/*` routes |
+|---|---|---|---|
+| `open` | No auth password configured | 200 | Allowed, as in v1 |
+| `owner` | Valid owner session | 200, real data | Allowed; writes need `X-Resmon-CSRF` |
+| `demo` | Guest, auth on, `api.public_demo = "sample"` | 200, sample data with demo banner | Read-only GET/HEAD with sample data; writes return 401 |
+| `locked` | Guest, auth on, demo off | 302 to `/login?next=/dashboard` | 401 `unauthorized` |
+
+**Auth endpoints**
+
+- `GET /api/v1/auth/session` returns `mode`, `authenticated`, `auth_enabled`, `demo_enabled`, and `csrf_token`
+  (null unless the request is an owner session).
+- `POST /api/v1/auth/login` requires `Content-Type: application/json` with `{"password": "..."}`. On success it
+  returns `{ok, mode: "owner", csrf_token, expires_in_s}` and sets the `resmon_session` cookie. Wrong password:
+  `401 unauthorized` (generic message). Missing/invalid JSON: `400 invalid_request`. More than 10 failures from
+  one client in 60 s: `429 rate_limited` with `Retry-After` header.
+- `POST /api/v1/auth/logout` requires an owner session and a matching `X-Resmon-CSRF` header. It revokes the
+  session and clears the cookie. Returns `{"ok": true}`; missing/wrong CSRF: `403 forbidden`.
+- Session cookies are `HttpOnly`, `SameSite=Lax`, `Path=/`, `Max-Age=604800`, and `Secure` over HTTPS. Values are
+  signed with `RESMON_SESSION_SECRET` (or a random per-process secret when unset); a login rotates the session.
+- `GET /api/v1/health` always returns 200. In `locked` mode it returns only `{"status": "ok", "app_version": "..."}`.
+  In `demo` mode it returns a full demo health payload with no real host details.
+- When auth is enabled, `/api/docs` and `/openapi.json` require an owner session (guest `/api/docs` redirects to
+  `/login`; `/openapi.json` returns 401). The static `/docs` page, `/`, `/login`, and static assets stay public.
+- In `demo` mode, `/api/v1/system` returns fictional host facts (`host: "demo-node"`, `demo: true`), and
+  `/api/v1/processes` returns fictional `demo-*` processes. Real host names, paths, database rows, and process
+  names are never read for guest requests.
+
 ---
 
 ## 5. Behaviour that clients may rely on
@@ -538,7 +574,7 @@ shell.
 | Per-metric endpoints (`/samples/cpu`) | The charts need all four panels on one timeline; one response is one query |
 | WebSocket/SSE | Polling is sufficient at a 1 s display granularity and is stateless (`TECH_STACK.md` §6.3) |
 | Cursor pagination | A bounded `limit` with a time range covers every real query; events are rare |
-| Auth tokens | Localhost, single user; documented limitation |
+| Multi-user accounts and API tokens | v2 Phase 1 adds one shared owner password with session cookies; multiple accounts and long-lived tokens stay out of scope |
 | Write endpoints for thresholds | Thresholds are configuration, not runtime state; changing them mid-run would make episodes incomparable |
 
 ---

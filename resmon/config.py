@@ -26,6 +26,7 @@ ENV_OVERRIDES: dict[str, tuple[str, ...]] = {
     "RESMON_DB_PATH": ("storage", "path"),
     "RESMON_HOST": ("api", "host"),
     "RESMON_PORT": ("api", "port"),
+    "RESMON_PUBLIC_DEMO": ("api", "public_demo"),
     "RESMON_LOG_LEVEL": ("logging", "level"),
 }
 
@@ -72,6 +73,7 @@ class ApiConfig:
     max_points: int = 1200  # P-10
     docs_enabled: bool = True  # /api/docs (Swagger UI) and /openapi.json
     expose_processes: bool = False  # OE-01, off by default (SYSTEM_ARCHITECTURE.md §9)
+    public_demo: str = "off"  # v2 Phase 1: "off" or "sample" (needs RESMON_AUTH_PASSWORD)
 
 
 @dataclass(frozen=True)
@@ -263,6 +265,10 @@ def validate(config: Config) -> None:
         raise ConfigError(f"api.max_points must be at least 1, got {config.api.max_points}")
     if config.api.ui_refresh_ms < 200:
         raise ConfigError(f"api.ui_refresh_ms must be at least 200, got {config.api.ui_refresh_ms}")
+    if config.api.public_demo not in ("off", "sample"):
+        raise ConfigError(
+            f"api.public_demo must be 'off' or 'sample', got {config.api.public_demo!r}"
+        )
     if config.storage.prune_interval_s < 0:
         raise ConfigError(
             f"storage.prune_interval_s must be 0 or more, got {config.storage.prune_interval_s}"

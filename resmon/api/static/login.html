@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="auto">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Sign in — resmon</title>
+  <meta name="description" content="Owner sign in for the resmon dashboard.">
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+  <script>try { document.documentElement.dataset.theme = localStorage.getItem("resmon.theme") || "auto"; } catch (e) {}</script>
+  <link rel="stylesheet" href="/static/site.css">
+</head>
+<body class="login-page">
+  <header class="site-header">
+    <div class="site-header-inner">
+      <a class="brand" href="/" aria-label="resmon home">
+        <img src="/static/logo-mark.svg" width="28" height="28" alt="">
+        <span class="brand-name">resmon</span>
+        <span class="brand-sub">System Resource Monitor</span>
+      </a>
+      <nav class="site-nav" aria-label="Primary">
+        <a href="/">Overview</a>
+        <a href="/dashboard">Dashboard</a>
+        <a href="/docs">Documentation</a>
+        <a href="/docs#api">API reference</a>
+        <button type="button" class="theme-toggle" data-theme-toggle aria-label="Change theme">◐ Auto</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="login-main">
+    <section class="login-panel" aria-labelledby="login-title">
+      <p class="dash-kicker">Owner access</p>
+      <h1 id="login-title">Sign in to the full dashboard</h1>
+      <p class="login-copy">
+        The dashboard shows real host data after sign in. Without sign in, this site shows only
+        sample data or asks for the owner password.
+      </p>
+      <form id="login-form" class="login-form" novalidate>
+        <label for="login-password">Owner password</label>
+        <input id="login-password" name="password" type="password" autocomplete="current-password"
+               required minlength="8" autofocus>
+        <p id="login-error" class="login-error" role="alert" hidden></p>
+        <div class="login-actions">
+          <button type="submit" class="btn primary" id="login-submit">Sign in</button>
+          <a class="btn ghost" href="/dashboard">Continue to public demo</a>
+        </div>
+      </form>
+      <p class="login-note">
+        The password is set with <code>RESMON_AUTH_PASSWORD</code>. It is not stored in the page,
+        the config file, or the browser history.
+      </p>
+    </section>
+  </main>
+
+  <script src="/static/site.js"></script>
+  <script src="/static/login.js"></script>
+</body>
+</html>

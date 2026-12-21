@@ -10,13 +10,35 @@ labelled explicitly, because a version number that implies working software when
 
 ## [Unreleased]
 
-### Added (documentation only)
+### Added — v2 Phase 1: owner login and public sample demo mode
 
-- **v2 feature roadmap:** [`docs/ROADMAP_V2.md`](ROADMAP_V2.md) defines 10 planned phases (login and public sample
-  demo, alert delivery, threshold editor, Prometheus endpoint, per-volume/per-adapter views, capacity forecast and
-  HTML reports, `resmon watch`, `resmon init`, container-aware metrics, multi-host monitoring), with settings,
-  security rules, and acceptance checklists. The roadmap is also linked from `README.md` and the specification.
-  **No v2 feature is implemented yet.**
+- **Owner login:** optional single-owner password auth with `RESMON_AUTH_PASSWORD` (minimum 8 characters) and
+  `RESMON_SESSION_SECRET` (minimum 32 characters). Auth stays off when no password is set, so local single-user
+  behavior is unchanged.
+- **Sessions and CSRF:** PBKDF2-HMAC password verification, signed `HttpOnly` `SameSite=Lax` session cookie
+  (Secure over HTTPS), 7-day expiry, session rotation on login, logout, CSRF header checks for writes, and a
+  10-failures-per-minute login limit with `Retry-After`.
+- **Access modes:** `open` (no auth), `owner` (signed in), `demo` (guest with sample mode on), and `locked` (guest
+  with sample mode off). Locked mode redirects `/dashboard` and `/api/docs` to `/login`; data APIs return 401 in
+  the standard error envelope; `/api/v1/health` stays public with only `status` and `app_version`.
+- **Public sample demo:** `api.public_demo = "sample"` / `RESMON_PUBLIC_DEMO=sample` builds a temporary sample
+  SQLite database with fixed fictional samples, events, core values, processes, volumes, and interfaces. Demo
+  data stays current while the process runs, never opens the real DB for guests, and exposes no real host name,
+  path, process name, or row. Guest writes are rejected.
+- **UI:** new `/login` page and `/static/login.js`; dashboard **Demo mode — sample data, read-only** banner,
+  Sign in / Sign out toolbar button, and disabled browser alerts in demo mode; landing live card switches to
+  sample-data copy or owner sign-in copy. New auth endpoints: `GET /api/v1/auth/session`,
+  `POST /api/v1/auth/login`, `POST /api/v1/auth/logout`.
+- **Config:** `api.public_demo` (`"off"` default, `"sample"` allowed) and `RESMON_PUBLIC_DEMO` override. Auth
+  secrets are environment-only and never logged or returned by the API.
+- **Tests:** 13 new tests cover locked mode, login/logout, CSRF, rotation, HTTPS Secure cookie, rate limits,
+  expired/tampered sessions, demo data isolation, demo refresh, and open-mode fallback. Full suite: 167 passed.
+
+### Added (documentation)
+
+- **v2 feature roadmap:** [`docs/ROADMAP_V2.md`](ROADMAP_V2.md) defines 10 planned phases with settings,
+  security rules, and acceptance checklists. Phase 1 is now implemented; the other phases are still planned.
+  The roadmap is also linked from `README.md` and the specification.
 
 ---
 

@@ -17,11 +17,18 @@ import psutil
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from resmon import __version__
+from resmon.api.auth import (
+    CSRF_HEADER,
+    AuthManager,
+    request_mode,
+    session_cookie,
+)
+from resmon.api.demo import DemoData
 from resmon.api.routes import ApiError, router
 from resmon.collector.processes import ProcessMonitor
 from resmon.collector.runner import CollectorStatus, host_facts
@@ -32,11 +39,18 @@ log = logging.getLogger("resmon.api")
 STATIC_DIR = Path(__file__).parent / "static"
 
 
-def error_response(status: int, code: str, message: str, details: Any = None) -> JSONResponse:
+def error_response(
+    status: int,
+    code: str,
+    message: str,
+    details: Any = None,
+    headers: dict[str, str] | None = None,
+) -> JSONResponse:
     """The single error envelope (§3.4): ``{"error": {"code", "message", "details"}}``."""
     return JSONResponse(
         status_code=status,
         content={"error": {"code": code, "message": message, "details": details}},
+        headers=headers,
     )
 
 
@@ -92,8 +106,13 @@ def create_app(
     collector: CollectorStatus | None = None,
     processes: ProcessMonitor | None = None,
     static_dir: Path | str | None = None,
+    auth: AuthManager | None = None,
+    demo: DemoData | None = None,
 ) -> FastAPI:
     config = config or Config()
+    auth = auth if auth is not None else AuthManager.from_env()
+    demo_enabled = bool(auth.enabled and config.api.public_demo == "sample")
+    demo_obj = demo if demo is not None else (DemoData(config) if demo_enabled else None)
     docs = config.api.docs_enabled
     app = FastAPI(
         title="resmon - Real-Time System Resource Monitoring",
@@ -107,11 +126,16 @@ def create_app(
     app.state.collector = collector or CollectorStatus()
     app.state.started_monotonic = time.monotonic()
     app.state.processes = processes
+    app.state.auth = auth
+    app.state.demo_enabled = demo_enabled
+    app.state.demo = demo_obj
     app.state.system = {**system_facts(config), "processes_enabled": processes is not None}
+    if demo_obj is not None:
+        app.add_event_handler("shutdown", demo_obj.cleanup)
 
     @app.exception_handler(ApiError)
     async def _api_error(_: Request, exc: ApiError) -> JSONResponse:
-        return error_response(exc.status, exc.code, exc.message, exc.details)
+        return error_response(exc.status, exc.code, exc.message, exc.details, exc.headers)
 
     @app.exception_handler(RequestValidationError)
     async def _validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
@@ -130,6 +154,33 @@ def create_app(
     async def _unexpected(_: Request, exc: Exception) -> JSONResponse:
         log.exception("unhandled API error")  # the traceback stays in the log, never the body
         return error_response(500, "internal_error", "internal server error")
+
+    @app.middleware("http")
+    async def _auth_gate(request: Request, call_next):  # type: ignore[no-untyped-def]
+        """Reject guests before routes, and enforce CSRF for authenticated writes."""
+        if not auth.enabled:
+            return await call_next(request)
+        path = request.url.path
+        mode = request_mode(request)
+        if path == "/api/v1" or path.startswith("/api/v1/"):
+            if path in ("/api/v1/auth/session", "/api/v1/auth/login", "/api/v1/health"):
+                return await call_next(request)
+            if mode == "locked":
+                return error_response(401, "unauthorized", "login required")
+            if mode == "demo" and request.method not in ("GET", "HEAD"):
+                return error_response(401, "unauthorized", "login required to change data")
+            if (
+                mode == "owner"
+                and request.method not in ("GET", "HEAD", "OPTIONS")
+                and not auth.csrf_matches(session_cookie(request), request.headers.get(CSRF_HEADER))
+            ):
+                return error_response(403, "forbidden", "CSRF check failed")
+            return await call_next(request)
+        if (path == "/openapi.json" or path.startswith("/api/docs")) and mode != "owner":
+            if path.startswith("/api/docs") and request.method in ("GET", "HEAD"):
+                return RedirectResponse("/login?next=/api/docs", status_code=303)
+            return error_response(401, "unauthorized", "login required")
+        return await call_next(request)
 
     @app.middleware("http")
     async def _cache_headers(request: Request, call_next):  # type: ignore[no-untyped-def]
@@ -152,8 +203,16 @@ def create_app(
             return FileResponse(assets / "landing.html", media_type="text/html")
 
         @app.get("/dashboard", include_in_schema=False)
-        def dashboard() -> FileResponse:
+        def dashboard(request: Request):  # type: ignore[no-untyped-def]
+            if request_mode(request) == "locked":
+                return RedirectResponse("/login?next=/dashboard", status_code=302)
             return FileResponse(assets / "index.html", media_type="text/html")
+
+        @app.get("/login", include_in_schema=False)
+        def login_page(request: Request):  # type: ignore[no-untyped-def]
+            if request_mode(request) in ("open", "owner"):
+                return RedirectResponse("/dashboard", status_code=302)
+            return FileResponse(assets / "login.html", media_type="text/html")
 
         @app.get("/docs", include_in_schema=False)
         def documentation() -> FileResponse:

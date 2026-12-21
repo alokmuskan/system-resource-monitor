@@ -49,6 +49,8 @@
     seenEvents: new Set(),
     eventsPrimed: false,
     heat: null,
+    auth: null,
+    csrfToken: "",
   };
 
   // ---------------------------------------------------------------- formatting (only place /1024)
@@ -107,8 +109,9 @@
     if (state.inflight.has(key)) return { skipped: true };
     state.inflight.add(key);
     try {
-      const res = await fetch(API + path, { cache: "no-store" });
+      const res = await fetch(API + path, { cache: "no-store", credentials: "same-origin" });
       const body = await res.json().catch(() => null);
+      if (res.status === 401) window.location.assign("/login?next=/dashboard");
       return { status: res.status, ok: res.ok, body };
     } finally {
       state.inflight.delete(key);
@@ -589,6 +592,7 @@
       state.eventsPrimed = true;
       return;
     }
+    if (state.auth && state.auth.mode === "demo") return;
     for (const e of open) {
       if (state.seenEvents.has(e.id)) continue;
       state.seenEvents.add(e.id);
@@ -604,6 +608,14 @@
 
   function renderNotifyButton() {
     const btn = $("#notify-btn");
+    if (state.auth && state.auth.mode === "demo") {
+      btn.disabled = true;
+      btn.textContent = "Alerts (sign in)";
+      btn.setAttribute("aria-pressed", "false");
+      btn.title = "Sign in as owner to use browser alerts on real data";
+      return;
+    }
+    btn.disabled = false;
     if (!("Notification" in window)) {
       btn.disabled = true;
       btn.textContent = "Alerts n/a";
@@ -613,6 +625,37 @@
     const on = state.notify && Notification.permission === "granted";
     btn.textContent = on ? "Alerts on" : "Alerts off";
     btn.setAttribute("aria-pressed", String(on));
+    btn.title = "Desktop notification when an anomaly opens (browser only, nothing leaves this machine)";
+  }
+
+  // ---------------------------------------------------------------- auth mode
+  function renderAuth() {
+    const mode = state.auth ? state.auth.mode : "open";
+    const demo = mode === "demo";
+    document.body.classList.toggle("demo-mode", demo);
+    const banner = $("#demo-banner");
+    if (banner) banner.hidden = !demo;
+    const btn = $("#auth-btn");
+    if (btn) {
+      btn.hidden = !(mode === "demo" || mode === "owner");
+      btn.textContent = mode === "owner" ? "Sign out" : "Sign in";
+      btn.title = mode === "owner"
+        ? "Sign out of the owner dashboard"
+        : "Sign in as owner to see real host data";
+    }
+    renderNotifyButton();
+  }
+
+  async function loadAuth() {
+    try {
+      const res = await fetch(`${API}/auth/session`, { cache: "no-store", credentials: "same-origin" });
+      if (!res.ok) return;
+      const body = await res.json().catch(() => null);
+      if (!body) return;
+      state.auth = body;
+      state.csrfToken = body.csrf_token || "";
+    } catch (_) { /* keep open/local behavior */ }
+    renderAuth();
   }
 
   // ---------------------------------------------------------------- theme
@@ -1006,6 +1049,27 @@
     localStorage.setItem("resmon.theme", state.theme);
     applyTheme();
   });
+  $("#auth-btn").addEventListener("click", async () => {
+    const mode = state.auth && state.auth.mode;
+    if (mode !== "owner") {
+      window.location.assign("/login?next=/dashboard");
+      return;
+    }
+    try {
+      const res = await fetch(`${API}/auth/logout`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "X-Resmon-CSRF": state.csrfToken },
+      });
+      if (res.ok) {
+        window.location.assign(state.auth && state.auth.demo_enabled ? "/dashboard" : "/login");
+      } else {
+        window.location.reload();
+      }
+    } catch (_) {
+      window.location.reload();
+    }
+  });
   window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
     if (state.theme === "auto") applyTheme();
   });
@@ -1033,7 +1097,7 @@
   $("#heatmap-box").addEventListener("mouseleave", () => { $("#heatmap-tip").hidden = true; });
 
   applyTheme();
-  renderNotifyButton();
+  renderAuth();
   setPlaceholderAll("loading…");
-  loadSystem().finally(tick);
+  loadAuth().finally(() => loadSystem().finally(tick));
 })();

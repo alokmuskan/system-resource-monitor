@@ -308,6 +308,7 @@ ui_refresh_ms = 5000          <span class="c"># effective poll rate = max(this, 
 max_points = 1200
 docs_enabled = true           <span class="c"># /api/docs and /openapi.json</span>
 expose_processes = false      <span class="c"># or run with --processes</span>
+public_demo = "off"           <span class="c"># "off" or "sample" (needs RESMON_AUTH_PASSWORD)</span>
 
 [anomaly]
 trigger_samples = 3
@@ -348,7 +349,7 @@ level = "INFO"</code></pre>
         </div>
 
         <h3>Environment variables</h3>
-        <p>Only four overrides exist. Everything else belongs in <code>config.toml</code>.</p>
+        <p>Most overrides map to a key in <code>config.toml</code>. Auth secrets are environment-only and are never stored in the file.</p>
         <div class="table-wrap">
           <table>
             <thead><tr><th>Variable</th><th>Overrides</th><th>Use case</th></tr></thead>
@@ -356,7 +357,10 @@ level = "INFO"</code></pre>
               <tr><td><code>RESMON_DB_PATH</code></td><td><code>storage.path</code></td><td>Keep history on another drive, or use a throwaway demo database.</td></tr>
               <tr><td><code>RESMON_HOST</code></td><td><code>api.host</code></td><td>Bind to another address. The default is loopback only.</td></tr>
               <tr><td><code>RESMON_PORT</code></td><td><code>api.port</code></td><td>Use another port when 8000 is busy.</td></tr>
+              <tr><td><code>RESMON_PUBLIC_DEMO</code></td><td><code>api.public_demo</code></td><td><code>sample</code> serves fixed sample data to logged-out visitors. Needs <code>RESMON_AUTH_PASSWORD</code>.</td></tr>
               <tr><td><code>RESMON_LOG_LEVEL</code></td><td><code>logging.level</code></td><td>Set <code>DEBUG</code> while diagnosing a platform issue.</td></tr>
+              <tr><td><code>RESMON_AUTH_PASSWORD</code></td><td>secret, no TOML key</td><td>Enable owner login. Minimum 8 characters. Unset means auth is off.</td></tr>
+              <tr><td><code>RESMON_SESSION_SECRET</code></td><td>secret, no TOML key</td><td>Sign sessions. Minimum 32 characters when auth is on. Unset means sessions end on restart.</td></tr>
             </tbody>
           </table>
         </div>
@@ -590,10 +594,12 @@ curl "http://127.0.0.1:8000/api/v1/export?from=1700000000000&amp;to=170000060000
         <div class="callout warn">
           <svg class="callout-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 2.4 17.5A2 2 0 0 0 4.1 20.5h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
           <p>
-            The API has no authentication. On a public deployment, anyone with the URL can read host
-            telemetry and process names. Keep <code>--processes</code> off in public. Swagger UI at
-            <code>/api/docs</code> loads its JavaScript and CSS from a CDN, so it needs internet access. The
-            rest of the site loads no external assets.
+            Without <code>RESMON_AUTH_PASSWORD</code>, the API has no authentication and anyone with the URL can
+            read host telemetry. For a public deployment, set <code>RESMON_AUTH_PASSWORD</code>,
+            <code>RESMON_SESSION_SECRET</code>, and <code>RESMON_PUBLIC_DEMO=sample</code>: visitors get fixed
+            sample data and a read-only demo, and the owner signs in at <code>/login</code> for real data. With auth
+            on, <code>/api/docs</code> and <code>/openapi.json</code> need owner login. Swagger UI loads its
+            JavaScript and CSS from a CDN, so it needs internet access; the rest of the site loads no external assets.
           </p>
         </div>
       </section>
@@ -610,7 +616,8 @@ curl "http://127.0.0.1:8000/api/v1/export?from=1700000000000&amp;to=170000060000
           <svg class="callout-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 2.4 17.5A2 2 0 0 0 4.1 20.5h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
           <p>
             <strong>A public deployment shows the server, not the visitor.</strong> Render containers also
-            report the container/VM view of CPU and memory. To monitor your own PC, run resmon locally.
+            report the container/VM view of CPU and memory. With public sample demo mode, visitors see fixed
+            sample data instead of the real server. To monitor your own PC, run resmon locally.
           </p>
         </div>
 
@@ -621,6 +628,7 @@ curl "http://127.0.0.1:8000/api/v1/export?from=1700000000000&amp;to=170000060000
           <li>Connect the GitHub repository <code>alokmuskan/system-resource-monitor</code>. Choose branch <code>dev</code> (or <code>main</code> if you merged it).</li>
           <li>Enter the build and start commands below. Set the health check path to <code>/api/v1/health</code>.</li>
           <li>Add the environment variable <code>PYTHON_VERSION=3.13.5</code> (or another supported 3.13 release).</li>
+          <li>For owner login and a safe public demo, add <code>RESMON_AUTH_PASSWORD</code>, <code>RESMON_SESSION_SECRET</code> (at least 32 characters), and <code>RESMON_PUBLIC_DEMO=sample</code>.</li>
           <li>Select <strong>Create Web Service</strong> and wait for the first build. Then open <code>https://&lt;service-name&gt;.onrender.com/</code>.</li>
         </ol>
 
@@ -649,7 +657,7 @@ curl "http://127.0.0.1:8000/api/v1/export?from=1700000000000&amp;to=170000060000
               <tr><td>Sleep</td><td>A free web service sleeps after about 15 minutes without traffic. The first request then takes about 30–60 seconds to wake it.</td></tr>
               <tr><td>Storage</td><td>The filesystem is ephemeral. <code>data/resmon.db</code> is lost on restart or redeploy, so history starts again. A persistent disk is a paid feature. To use one, mount it at <code>/opt/render/project/src/data</code> and set <code>RESMON_DB_PATH=/opt/render/project/src/data/resmon.db</code>.</td></tr>
               <tr><td>Metrics</td><td>The container/cgroup view of CPU and memory, not the physical host and not the visitor's computer.</td></tr>
-              <tr><td>Security</td><td>No authentication. Anyone with the URL can open the dashboard, the API and the API docs. Do not enable <code>--processes</code> in public. Do not put secrets in the service.</td></tr>
+              <tr><td>Security</td><td>Auth is optional. Set <code>RESMON_AUTH_PASSWORD</code> and <code>RESMON_SESSION_SECRET</code>, and use <code>RESMON_PUBLIC_DEMO=sample</code> so guests see only sample data. Without a password, anyone can read host telemetry and the API. Do not enable <code>--processes</code> without owner login. Keep secrets in Render environment variables only.</td></tr>
               <tr><td>Costs and limits</td><td>Free plans change. Check the Render dashboard for current limits, disk pricing and idle behaviour.</td></tr>
             </tbody>
           </table>
@@ -660,12 +668,13 @@ curl "http://127.0.0.1:8000/api/v1/export?from=1700000000000&amp;to=170000060000
           <table>
             <thead><tr><th>Path</th><th>Page</th></tr></thead>
             <tbody>
-              <tr><td><code>/</code></td><td>Overview page with live readings from the server and run instructions.</td></tr>
-              <tr><td><code>/dashboard</code></td><td>Live dashboard.</td></tr>
+              <tr><td><code>/</code></td><td>Overview page with run instructions and a live card (server readings, sample data in demo mode, or sign-in text).</td></tr>
+              <tr><td><code>/dashboard</code></td><td>Live dashboard. Shows sample data in demo mode; needs owner login when demo is off.</td></tr>
+              <tr><td><code>/login</code></td><td>Owner sign-in page. Redirects to the dashboard when auth is off or already signed in.</td></tr>
               <tr><td><code>/docs</code></td><td>This documentation page.</td></tr>
-              <tr><td><code>/api/docs</code></td><td>Swagger UI (loads CDN assets; disable with <code>docs_enabled = false</code>).</td></tr>
-              <tr><td><code>/openapi.json</code></td><td>OpenAPI schema for the read-only API.</td></tr>
-              <tr><td><code>/api/v1/health</code></td><td>Health check endpoint. Returns JSON.</td></tr>
+              <tr><td><code>/api/docs</code></td><td>Swagger UI. Needs owner login when auth is on. Loads CDN assets; disable with <code>docs_enabled = false</code>.</td></tr>
+              <tr><td><code>/openapi.json</code></td><td>OpenAPI schema. Needs owner login when auth is on.</td></tr>
+              <tr><td><code>/api/v1/health</code></td><td>Health check endpoint. Always returns JSON 200; minimal when auth is on and the visitor is not signed in.</td></tr>
             </tbody>
           </table>
         </div>
@@ -675,7 +684,8 @@ curl "http://127.0.0.1:8000/api/v1/export?from=1700000000000&amp;to=170000060000
           Run resmon locally, then expose only the local port through a private tunnel. For example,
           <code>ngrok http 8000</code> or a Cloudflare Tunnel. For your own access, an SSH tunnel is safer:
           <code>ssh -L 8000:127.0.0.1:8000 host</code>. Never expose an unauthenticated telemetry port directly
-          to the open internet. Put access control in front if other people must reach it.
+          to the open internet. Enable owner login with <code>RESMON_AUTH_PASSWORD</code> and
+          <code>RESMON_SESSION_SECRET</code>, or put access control in front if other people must reach it.
         </p>
         <div class="callout">
           <svg class="callout-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>

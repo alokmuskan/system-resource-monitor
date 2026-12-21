@@ -405,3 +405,38 @@ No open question affects an essential requirement (FR-13…FR-16). Items that we
 | How the UI learns the active thresholds | D-016 — read-only `thresholds` in `/api/v1/health` |
 | Disk-space amber/red levels | D-017 — display-only constants, not configurable, never anomaly rules |
 | Z-score warmup progress in the UI | D-022 — not shown in v1; the fill level has no API source, and the dashboard must not invent one. `resmon db stats` reports baseline sample counts for calibration |
+
+---
+
+## 12. v2 Phase 1: login and public sample demo
+
+The dashboard and site share one access model from `GET /api/v1/auth/session`:
+
+| Mode | What the user sees |
+|---|---|
+| `open` | v1 behavior: no login controls, live data from the server |
+| `owner` | Real host data; toolbar shows **Sign out**; all controls work |
+| `demo` | Sample data; a banner reads **Demo mode · sample data, read-only** with an owner sign-in link; toolbar shows **Sign in**; the browser-alert button is disabled; no alerts fire for sample events |
+| `locked` | `/dashboard` redirects to `/login?next=/dashboard`; visitors never see a dashboard with empty or real data |
+
+The login page at `/login` uses the shared site top bar, theme toggle, and panel styles. It posts a JSON password to
+`/api/v1/auth/login`, shows plain errors for wrong password, too many attempts, or server failure, and redirects to
+a same-site `next` path (default `/dashboard`). Sign out calls `POST /api/v1/auth/logout` with the `X-Resmon-CSRF`
+header; if demo mode is on, the page returns to the demo view, otherwise it goes to `/login`.
+
+When a dashboard request gets 401 (expired or revoked session), the page goes to `/login?next=/dashboard`. Demo mode
+never shows real host names, paths, process names, or database rows. Its sample database provides fictional samples,
+events, core values, processes, and host facts, topped up every 5 s while the process runs.
+
+The landing page live card also reads `/api/v1/auth/session`:
+
+- `demo`: copy switches to sample-data text, host shows `Sample data · demo-node`, and the label reads **Sample demo data**.
+- `locked`: the card shows **Owner sign in required** and does not request protected data as if it were empty.
+- `open`/`owner`: original server-readings copy remains.
+
+---
+
+## 13. Print and login asset notes
+
+The login page uses `login.html` and `login.js` with the shared `site.css`; it loads no external assets. The dashboard
+keeps the same print behavior in demo mode, with sample host facts in the printed header.

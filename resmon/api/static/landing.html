@@ -52,17 +52,17 @@
             <a class="btn lg" href="/docs">Read the documentation</a>
           </div>
           <p class="hero-note">
-            This public demo shows the server that hosts it. A website cannot read your computer's CPU or memory.
+            <span id="hero-demo-note">Readings on this site come from the hosting machine, or from fixed sample data in demo mode. A website cannot read your computer's CPU or memory.</span>
             <a href="#run-locally">Monitor your own computer →</a>
           </p>
         </div>
 
-        <aside class="live-card" id="live-card" aria-label="Live readings from the server that hosts this site">
+        <aside class="live-card" id="live-card" aria-label="Readings from the server that hosts this site">
           <div class="live-head">
             <span class="live-pill"><span class="live-dot idle" id="live-dot" aria-hidden="true"></span><span id="live-label-text">Connecting to the collector…</span></span>
             <span class="live-host" id="live-host">this server</span>
           </div>
-          <p class="live-sub">Readings from the machine hosting this demo, not your computer.</p>
+          <p class="live-sub" id="live-sub">Readings from the machine hosting this demo, or sample data in demo mode. Not your computer.</p>
           <div class="live-row">
             <span class="k">CPU</span>
             <div class="live-val">
@@ -107,8 +107,8 @@
             <p class="kicker"><span>01</span>Monitor your own computer</p>
             <h2 id="run-title">Run resmon where the metrics live.</h2>
           </div>
-          <p>
-            This demo shows the server it runs on. To watch your own machine, run resmon on it with Python 3.11+.
+          <p id="local-demo-note">
+            This site shows its host's readings, or fixed sample data when public demo mode is on. To watch your own machine, run resmon on it with Python 3.11+.
             Everything stays on your computer: the database, the collector and the browser UI.
           </p>
         </header>

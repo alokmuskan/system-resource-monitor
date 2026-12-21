@@ -143,17 +143,56 @@
     setTile("live-samples", "—");
   }
 
+  const COPY = {
+    server: {
+      hero: "Readings on this site come from the hosting machine, or from fixed sample data in demo mode. A website cannot read your computer's CPU or memory.",
+      sub: "Readings from the machine hosting this demo, or sample data in demo mode. Not your computer.",
+      local: "This site shows its host's readings, or fixed sample data when public demo mode is on. To watch your own machine, run resmon on it with Python 3.11+. Everything stays on your computer: the database, the collector and the browser UI.",
+    },
+    demo: {
+      hero: "This public demo uses fixed sample data. It does not show a real machine and cannot read your computer's CPU or memory.",
+      sub: "Fixed sample data for the public demo. Not a real machine and not your computer.",
+      local: "This demo uses fixed sample data. To watch your own machine, run resmon on it with Python 3.11+. Everything stays on your computer: the database, the collector and the browser UI.",
+    },
+    locked: {
+      hero: "This dashboard is private. Sign in as owner to view readings. A website cannot read your computer's CPU or memory.",
+      sub: "Owner sign in required. This card fills after sign in.",
+      local: "This site is private. To watch your own machine, run resmon locally with Python 3.11+. Everything stays on your computer: the database, the collector and the browser UI.",
+    },
+  };
+  let appliedCopy = "";
+
+  function applyCopy(mode) {
+    if (mode === appliedCopy) return;
+    appliedCopy = mode;
+    const copy = COPY[mode] || COPY.server;
+    const hero = byId("hero-demo-note");
+    if (hero) hero.textContent = copy.hero;
+    const sub = byId("live-sub");
+    if (sub) sub.textContent = copy.sub;
+    const local = byId("local-demo-note");
+    if (local) local.textContent = copy.local;
+    const card = byId("live-card");
+    if (card) {
+      card.setAttribute("aria-label", mode === "demo" ? "Sample demo readings"
+        : mode === "locked" ? "Private dashboard readings" : "Readings from the server that hosts this site");
+    }
+  }
+
   async function refreshLive() {
     if (document.hidden) return;
+    let session = null;
     let health = null;
     let latest = null;
     let system = null;
     try {
-      const [hRes, lRes, sRes] = await Promise.all([
-        fetch("/api/v1/health", { cache: "no-store" }),
-        fetch("/api/v1/samples/latest", { cache: "no-store" }),
-        fetch("/api/v1/system", { cache: "no-store" }),
+      const [aRes, hRes, lRes, sRes] = await Promise.all([
+        fetch("/api/v1/auth/session", { cache: "no-store", credentials: "same-origin" }),
+        fetch("/api/v1/health", { cache: "no-store", credentials: "same-origin" }),
+        fetch("/api/v1/samples/latest", { cache: "no-store", credentials: "same-origin" }),
+        fetch("/api/v1/system", { cache: "no-store", credentials: "same-origin" }),
       ]);
+      if (aRes.ok) session = await aRes.json().catch(() => null);
       if (hRes.ok) health = await hRes.json().catch(() => null);
       if (lRes.ok) latest = await lRes.json().catch(() => null);
       if (sRes.ok) system = await sRes.json().catch(() => null);
@@ -164,6 +203,15 @@
       return;
     }
 
+    const mode = session && session.mode ? session.mode : "open";
+    applyCopy(mode === "owner" ? "server" : mode);
+    if (mode === "locked") {
+      setLiveLabel("Owner sign in required", "idle");
+      byId("live-host").textContent = "Private dashboard";
+      clearReadings("sign in to view readings");
+      return;
+    }
+
     if (!health && !latest) {
       setLiveLabel("Demo API unavailable", "down");
       byId("live-host").textContent = "Run resmon locally to see your own machine";
@@ -171,16 +219,21 @@
       return;
     }
 
+    const isDemo = mode === "demo";
     if (system) {
-      const cpuText = system.cpu && system.cpu.logical ? `${system.cpu.logical} logical CPUs` : "";
-      byId("live-host").textContent = [system.host, system.platform, cpuText].filter(Boolean).join(" · ");
+      if (isDemo) {
+        byId("live-host").textContent = "Sample data · demo-node";
+      } else {
+        const cpuText = system.cpu && system.cpu.logical ? `${system.cpu.logical} logical CPUs` : "";
+        byId("live-host").textContent = [system.host, system.platform, cpuText].filter(Boolean).join(" · ");
+      }
     }
 
     const collector = health && health.collector ? health.collector : null;
     const running = Boolean(collector && collector.state === "running");
 
     if (!latest) {
-      setLiveLabel("No samples recorded yet", "idle");
+      setLiveLabel(isDemo ? "Sample demo data" : "No samples recorded yet", "idle");
       clearReadings(collector && collector.state === "stopped"
         ? "collector stopped — start 'resmon run'"
         : "waiting for the first sample…");
@@ -193,7 +246,8 @@
       return;
     }
 
-    setLiveLabel(running ? "Live from this server" : "Stored readings from this server", running ? "" : "idle");
+    setLiveLabel(isDemo ? "Sample demo data" : running ? "Live from this server" : "Stored readings from this server",
+      isDemo || !running ? "idle" : "");
 
     const cores = latest.cpu_per_core;
     setTile("m-cpu", fmtPct(latest.cpu_percent), "m-cpu-sub",

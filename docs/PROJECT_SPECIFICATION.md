@@ -97,10 +97,12 @@ adjustments, and sleep/hibernate create gaps that a naive implementation reports
 | Mobile app, user accounts, RBAC | Not related to the objectives |
 | Log ingestion other than the application's own samples/events | Not a log management product |
 
-> **v2 note (2026-12-22):** [`ROADMAP_V2.md`](ROADMAP_V2.md) plans login and a sample-data public demo, alert
-delivery, a threshold editor, a Prometheus endpoint, per-volume/per-adapter views, capacity forecasting and HTML
-reports, `resmon watch`, `resmon init`, container-aware metrics, and multi-host monitoring. These items remain
-out of scope for **v1.0.0** and are **not implemented yet**. When a v2 phase lands, update this specification first.
+> **v2 note (2026-12-22):** [`ROADMAP_V2.md`](ROADMAP_V2.md) plans the v2 work. **Phase 1 is implemented:** owner
+login (`RESMON_AUTH_PASSWORD`), signed sessions, and public sample demo mode (`api.public_demo = "sample"`). These
+are additive and stay off unless configured, so the **v1.0.0** scope and defaults above still describe local
+use. The later phases (alert delivery, threshold editor, Prometheus endpoint, per-volume/per-adapter views,
+capacity forecasting and HTML reports, `resmon watch`, `resmon init`, container-aware metrics, multi-host) are
+**not implemented yet**. When a later v2 phase lands, update this specification first.
 
 ### 3.3 Essential vs. optional features
 
@@ -263,6 +265,7 @@ configurable; the configuration key is given so `TECH_STACK.md`, `DATABASE_DESIG
 | P-30 | Log file | `logs/resmon.log` | `logging.path` | Rotating, 5 × 2 MiB |
 | P-31 | Disk-space path monitored | volume containing the database file (e.g. `D:\` when the DB is on `D:`) | `collector.disk_space_path` | One path; full disk-space table is out of scope |
 | P-32 | Z-score meaningful-value floor (per metric) | CPU 25 %, RAM 70 %, disk read/write 5 MiB/s, net sent/recv 2 MiB/s | `anomaly.zscore.min_value.<metric>` | Prevents z-score alerts on trivially small values in very stable series |
+| P-33 | Public demo mode (v2 Phase 1) | **`"off"`** | `api.public_demo` (`"off"` or `"sample"`) | `"sample"` serves fixed sample data to logged-out visitors and is active only when `RESMON_AUTH_PASSWORD` is set. Env override: `RESMON_PUBLIC_DEMO` |
 
 ### 6.1 Fixed guard constants (not configurable in v1)
 
@@ -275,6 +278,22 @@ silently corrupt the arithmetic. Changing one requires a decision record (D-020)
 | C-01 | Rate ceiling | 10 GiB/s (`10 × 1024³` bytes/s) | `collector/rates.py` (`RATE_CEILING_BPS`) | Above any real single-machine device. A computed rate beyond it means a broken counter, not a burst, so it is clipped and logged (RC-06, E-12) |
 | C-02 | Z-score σ floor | 0.5 percentage points (percent metrics), 4096 bytes/s (rate metrics), and never below 1 % of the window mean | `anomaly/rules.py` (`SIGMA_FLOOR`) | A near-constant series has σ ≈ 0, which would turn a trivial blip into `z = inf`. The additional 1 %-of-mean term stops the guard from hiding genuine variance on wide-range metrics (§6.1 of `ANOMALY_DETECTION.md`) |
 | C-03 | Disk-space sampling stride | every 30th tick (≈150 s at the 5 s default) | `collector/runner.py` (`DISK_SPACE_EVERY_N_TICKS`) | `disk_usage` stats the filesystem, and occupancy moves on human timescales. Intervening rows repeat the last known value so every row stays self-describing (`RESOURCE_COLLECTION.md` §3) |
+
+### 6.2 v2 Phase 1 authentication settings (environment-only)
+
+These values are secrets or deployment switches. They are read from the environment, not from `config.toml`, and
+never appear in API responses or logs.
+
+| Setting | Default | Rule |
+|---|---|---|
+| `RESMON_AUTH_PASSWORD` | unset | Auth is off when unset. When set, minimum 8 characters. One shared owner password; sessions expire after 7 days. |
+| `RESMON_SESSION_SECRET` | random per process | Minimum 32 characters when auth is on. If absent, a random secret is generated and sessions end on restart. |
+| `api.public_demo` / `RESMON_PUBLIC_DEMO` | `"off"` | `"off"` or `"sample"`. Demo mode is active only when auth is on. |
+
+Access modes are `open` (no password), `owner` (valid session), `demo` (guest, sample mode on), and `locked` (guest,
+sample mode off). In `locked` mode, `/dashboard` redirects to `/login`, data APIs return `401 unauthorized`, and
+`/api/v1/health` returns only `status` and `app_version`. Demo data is generated in a temporary SQLite database and
+never reads the real database. Writes require an owner session and a matching `X-Resmon-CSRF` header.
 
 ## 7. Units, timestamps, and data conventions
 

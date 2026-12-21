@@ -56,6 +56,7 @@
           <button type="button" id="notify-btn" class="tool" aria-pressed="false"
                   title="Desktop notification when an anomaly opens (browser only, nothing leaves this machine)">Alerts off</button>
           <button type="button" id="print-btn" class="tool" title="Print or save this window as a PDF report">⎙ Report</button>
+          <button type="button" id="auth-btn" class="tool auth-tool" hidden>Sign in</button>
         </div>
       </div>
     </div>
@@ -63,6 +64,10 @@
 
   <div class="dash-notices">
     <p class="note dashboard-note">Readings come from the machine that runs resmon, not automatically from your computer. <a href="/#run-locally">Run it locally →</a></p>
+    <div id="demo-banner" class="demo-banner" role="status" hidden>
+      <strong>Demo mode · sample data, read-only</strong>
+      <span>These are fixed sample readings, not a real machine. <a href="/login?next=/dashboard">Sign in as owner</a> for real host data.</span>
+    </div>
     <div id="banner" class="banner" hidden role="alert">
       <span id="banner-text"></span>
       <button type="button" id="banner-dismiss" aria-label="Dismiss this alert">×</button>

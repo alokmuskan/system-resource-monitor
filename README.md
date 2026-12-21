@@ -35,9 +35,9 @@ load can take 30–60 seconds, and its SQLite history resets when Render restart
 `collector/`, `storage/`, `anomaly/`); `ruff check .` is clean. Not implemented in v1.0: OE-04 per-interface
 network, OE-06 pause/resume, OE-07 adaptive sampling, OE-08/09 (out of scope for v1.0).
 
-**v2 roadmap (planned, not implemented):** login and public sample demo mode, alert delivery, dashboard
-threshold editor, Prometheus endpoint, per-volume and per-adapter views, capacity forecast and HTML reports,
-`resmon watch`, `resmon init`, container-aware metrics, and multi-host monitoring. See
+**v2 progress:** Phase 1 (owner login and public sample demo mode) is done. The remaining phases are alert
+delivery, dashboard threshold editor, Prometheus endpoint, per-volume and per-adapter views, capacity forecast and
+HTML reports, `resmon watch`, `resmon init`, container-aware metrics, and multi-host monitoring. See
 [`docs/ROADMAP_V2.md`](docs/ROADMAP_V2.md) for scope, order, and acceptance tests.
 
 ### Measured on the development laptop (12 logical CPUs, Windows 11)
@@ -68,6 +68,28 @@ python -m resmon run                 # collect + serve the dashboard
 Open **http://127.0.0.1:8000** for the overview page, then **Launch Dashboard** (`/dashboard`). The hand-written
 documentation is at `/docs`; Swagger UI is at `/api/docs`. Stop with Ctrl+C (the run and any open episode are
 closed cleanly).
+
+### Owner login and public sample demo mode
+
+Local use stays open when no password is set. To share a hosted dashboard, set an owner password and an optional
+demo mode:
+
+| Variable | Purpose |
+|---|---|
+| `RESMON_AUTH_PASSWORD` | Turns on owner login. At least 8 characters. Unset means auth is off. |
+| `RESMON_SESSION_SECRET` | Signs the session cookie. At least 32 characters. If unset, sessions end on restart. |
+| `RESMON_PUBLIC_DEMO=sample` | Serves fixed sample data to logged-out visitors. Needs `RESMON_AUTH_PASSWORD`. Default `off`. |
+
+```bash
+export RESMON_AUTH_PASSWORD="choose-a-long-password"
+export RESMON_SESSION_SECRET="choose-a-long-random-secret-at-least-32-chars"
+export RESMON_PUBLIC_DEMO=sample
+python -m resmon run
+```
+
+Visitors then see a read-only **Demo mode — sample data** banner at `/dashboard`. Sign in at `/login` to see real
+host data; use **Sign out** in the dashboard toolbar to return to demo mode. The demo never exposes real host
+names, paths, process names, or database rows.
 
 **Live demo:** [https://resmon-ztd2.onrender.com/](https://resmon-ztd2.onrender.com/) — overview page, dashboard, docs and API on the hosted server.
 
@@ -134,7 +156,7 @@ Global options: `--config PATH`, `--db PATH`, `--log-level LEVEL`. `run`, `colle
 |---|---|
 | Measure | CPU % (whole machine and per logical core), RAM used/available/total, swap, disk read/write throughput, disk occupancy, network sent/received, context switches/s, interrupts/s, system calls/s, process count |
 | Remember | Every sample in SQLite with a UTC millisecond timestamp, plus collector-run records so gaps are explainable. Samples are kept 7 days, events and runs 90 days |
-| Show | Public landing page at `/`, hand-written documentation at `/docs`, Swagger UI at `/api/docs`, and a live dashboard at `/dashboard`: KPI strip, CPU / memory / disk / network / kernel-activity charts with threshold lines and anomaly bands, per-core heatmap, top processes, events with drill-down, window statistics, CSV/JSON downloads, light/dark theme, printable report |
+| Show | Public landing page at `/`, hand-written documentation at `/docs`, Swagger UI at `/api/docs`, owner login at `/login`, public sample demo mode, and a live dashboard at `/dashboard`: KPI strip, CPU / memory / disk / network / kernel-activity charts with threshold lines and anomaly bands, per-core heatmap, top processes, events with drill-down, window statistics, CSV/JSON downloads, light/dark theme, printable report |
 | Look | One shared visual system across the landing page, docs and dashboard: warm paper and ink colors, orange brand mark and favicon, serif headings, mono labels, flat ruled panels, responsive layout, and light/dark themes |
 | Notice | Static thresholds (CPU 85 %, RAM 90 %, disk 20 MiB/s, network 5 MiB/s) and a rolling z-score, with hysteresis, producing episodes with start, end, peak, severity, the rule that fired, and (with `--processes`) the programs responsible. Optional desktop notifications |
 | Degrade honestly | A metric the platform cannot provide is shown as "unavailable" with a reason, and a collection gap breaks the chart line. Neither is ever drawn as `0` |
@@ -181,7 +203,7 @@ Start with the specification; it wins every disagreement.
 | [`DASHBOARD_SPECIFICATION.md`](docs/DASHBOARD_SPECIFICATION.md) | Panels, states, formatting, accessibility |
 | [`DEPLOYMENT.md`](docs/DEPLOYMENT.md) | Install, configuration, operations, troubleshooting |
 | [`IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md), [`TESTING_PLAN.md`](docs/TESTING_PLAN.md) | Phases and test catalogue |
-| [`ROADMAP_V2.md`](docs/ROADMAP_V2.md) | Planned v2 features, phase order, settings, and acceptance checklists (not implemented yet) |
+| [`ROADMAP_V2.md`](docs/ROADMAP_V2.md) | v2 phases, settings, and acceptance checklists (Phase 1 done; later phases planned) |
 | [`TECH_STACK.md`](docs/TECH_STACK.md), [`DECISIONS.md`](docs/DECISIONS.md), [`CHANGELOG.md`](docs/CHANGELOG.md) | Why, what was decided, what changed |
 
 ## Platform support
