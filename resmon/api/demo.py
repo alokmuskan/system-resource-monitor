@@ -78,8 +78,10 @@ class DemoData:
 
         space_total = 256 * GIB
         elapsed = max(0, ts_ms - (self._base_ms - self.HISTORY_MS))
+        # About 2 GiB per day (24 bytes per ms): a slow, steady rise the capacity forecast can
+        # show as "rising" without the sample disk ever looking full.
         space_used = min(
-            int(120 * GIB + elapsed * 24_000), space_total - 10 * GIB
+            int(120 * GIB + elapsed * 24), space_total - 10 * GIB
         )
 
         disk_read = (1.8 + 0.9 * abs(math.sin(idx / 41.0)) + 0.4 * math.sin(idx / 9.0)) * MIB

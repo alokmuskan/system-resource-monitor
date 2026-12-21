@@ -9,7 +9,7 @@
 | Target release | 2.0.0 |
 | Depends on | `PROJECT_SPECIFICATION.md`, `TECH_STACK.md`, `API_SPECIFICATION.md`, `DATABASE_DESIGN.md`, `DASHBOARD_SPECIFICATION.md` |
 
-**Planning document.** Phases 1 to 5 are implemented (2026-12-22). The remaining phases are planned. For
+**Planning document.** Phases 1 to 7 are implemented (2026-12-22). The remaining phases are planned. For
 current behavior, `PROJECT_SPECIFICATION.md` and `CHANGELOG.md` are the source of truth. This document defines the v2 scope
 changes, phase order, and acceptance conditions. When a phase is implemented, update the specification set and
 `CHANGELOG.md` with the exact behavior that landed.
@@ -44,8 +44,8 @@ is complete. v1.0.0 keeps its original scope.
 | 3 | Threshold editor in the dashboard | P1 | Medium | **Done** (2026-12-22) | `Add dashboard threshold editor with history replay` |
 | 4 | Prometheus metrics endpoint | P1 | Low–medium | **Done** (2026-12-22) | `Add Prometheus metrics endpoint and Grafana example` |
 | 5 | Per-volume storage and per-adapter network views | P2 | Medium | **Done** (2026-12-22) | `Add per-volume and per-adapter network views` |
-| 6 | Capacity forecast and standalone HTML reports | P2 | Medium | Planned | `Add capacity forecast and HTML reports` |
-| 7 | `resmon watch` terminal view | P3 | Low | Planned | `Add resmon watch terminal view` |
+| 6 | Capacity forecast and standalone HTML reports | P2 | Medium | **Done** (2026-12-22) | `Add capacity forecast and HTML reports` |
+| 7 | `resmon watch` terminal view | P3 | Low | **Done** (2026-12-22) | `Add resmon watch terminal view` |
 | 8 | `resmon init` setup wizard | P3 | Low | Planned | `Add resmon init setup wizard` |
 | 9 | Container-aware metrics from Linux cgroups | Stretch | Medium–high | Planned | `Add container-aware metrics from Linux cgroups` |
 | 10 | Multi-host agent mode and host selector | Stretch | High | Planned | `Add multi-host agents and host selector` |
@@ -502,15 +502,27 @@ is the reliable path.
 
 ### 8.3 Acceptance checklist
 
-- [ ] Synthetic data with a known rising slope gives the expected ETA within rounding. Flat, falling, sparse, and
+- [x] Synthetic data with a known rising slope gives the expected ETA within rounding. Flat, falling, sparse, and
       gapped data give the correct state and no false ETA.
-- [ ] Forecast honors `min_samples` and `min_span_hours`, and uses no real sleep in tests.
-- [ ] API and CLI produce the same report HTML for the same range and clock.
-- [ ] Report is a standalone document: no external URLs, scripts, fonts, or images. It includes summary, events,
+- [x] Forecast honors `min_samples` and `min_span_hours`, and uses no real sleep in tests.
+- [x] API and CLI produce the same report HTML for the same range and clock.
+- [x] Report is a standalone document: no external URLs, scripts, fonts, or images. It includes summary, events,
       charts, forecast, and limitations.
-- [ ] CLI writes to stdout/file; API sends the correct content type and filename; demo mode returns sample data only.
-- [ ] Report delivery uses Phase 2 fakes and reports failure with a non-zero exit code.
-- [ ] Auth, CSRF, and range-limit checks cover new routes.
+- [x] CLI writes to stdout/file; API sends the correct content type and filename; demo mode returns sample data only.
+- [x] Report delivery uses Phase 2 fakes and reports failure with a non-zero exit code.
+- [x] Auth, CSRF, and range-limit checks cover new routes.
+
+**Implementation note (2026-12-22).** `resmon/forecast.py` fits the line with one SQL aggregate (sums of x, y, x²,
+xy with x in days and y in bytes relative to the newest reading, so a 7-day window at 1 s keeps full precision).
+Rows whose total size differs from the newest reading are left out, so a resized or swapped volume does not bend the
+trend. `resmon/report.py` is the single renderer behind `GET /api/v1/report` and `resmon report`; the output is
+ASCII with character references, and times are UTC because a report is read elsewhere. Email attaches the file; a
+generic webhook gets the HTML in its JSON; Slack/Discord get a text summary because their incoming webhooks take no
+file. Report deliveries are not stored, because the command opens the database read-only. Scheduling deviates from
+§8.2 in one point: a Render Cron Job runs in its own container without the web service's disk, so it cannot read
+that SQLite file. `DEPLOYMENT.md` §6 documents Task Scheduler and cron, and the hosted demo offers the download.
+The demo disk now grows about 2 GiB per day instead of reaching its cap after about 1.6 hours. See
+`API_SPECIFICATION.md` §4.14–4.15, `PROJECT_SPECIFICATION.md` §6.7, `DASHBOARD_SPECIFICATION.md` §17, and D-040.
 
 **Commit message after completion:** `Add capacity forecast and HTML reports`
 
@@ -540,12 +552,21 @@ resmon watch [--refresh-ms 2000] [--count N] [--once] [--no-color]
 
 ### 9.2 Acceptance checklist
 
-- [ ] Seeded temp DB displays correct units, open anomaly counts, and stale warning.
-- [ ] Missing, empty, locked, and corrupt DB cases produce clear errors, not tracebacks.
-- [ ] `--once` and `--count` exit at the right time; Ctrl+C stops cleanly.
-- [ ] Captured non-TTY output has no ANSI escapes; `--no-color` removes color on a TTY.
-- [ ] Tests inject the clock and sleeper; no real sleep is used.
-- [ ] README and `DEPLOYMENT.md` show the command and its local-DB scope.
+- [x] Seeded temp DB displays correct units, open anomaly counts, and stale warning.
+- [x] Missing, empty, locked, and corrupt DB cases produce clear errors, not tracebacks.
+- [x] `--once` and `--count` exit at the right time; Ctrl+C stops cleanly.
+- [x] Captured non-TTY output has no ANSI escapes; `--no-color` removes color on a TTY.
+- [x] Tests inject the clock and sleeper; no real sleep is used.
+- [x] README and `DEPLOYMENT.md` show the command and its local-DB scope.
+
+**Implementation note (2026-12-22).** `resmon/watch.py` has a pure `render_frame` and a `run` loop with an injected
+clock, sleeper, and database opener; `cli.main` gained a `sleep` injection. Colour marks values at or above the
+effective static limits (a saved dashboard override included) and open critical episodes; padding is applied
+before colour, so columns line up either way (tested). `--no-color` keeps the screen clear on a terminal, because
+clearing is not colour; `NO_COLOR` is honoured too. On Windows, VT processing is switched on through the console
+API, and without a console the output has no escape codes. Ctrl+C exits with `0`. The frame also shows disk space,
+which §9.1 did not list. Database errors are retried once after 0.5 s; a missing file is not retried. See
+`PROJECT_SPECIFICATION.md` §6.8 and D-041.
 
 **Commit message after completion:** `Add resmon watch terminal view`
 

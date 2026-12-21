@@ -939,6 +939,54 @@ one core. NFR-01 sets its limit at the default 5 s interval, where they add 0.04
 
 ---
 
+## D-040 — v2 forecast and reports: SQL least squares, one renderer, read-only delivery
+
+**Date.** 2026-12-22 · **Status.** Accepted
+
+**Context.** v2 Phase 6 needs a disk fill-up estimate and a shareable report, with no new dependency (V2-D05), the
+same output from the API and the CLI, and no false dates. A 7-day window at 1 s is about 600 000 rows.
+
+**Decision.** The forecast is ordinary least squares computed in one SQL aggregate, with x in days and y in bytes
+relative to the newest reading, so the sums stay within double precision and no rows are loaded into Python.
+Rows with another total size are excluded, so a resized or replaced volume does not create a fake trend. A slope
+at or below zero, too few readings, or too short a span gives no date; a date beyond 10 years is reported as
+beyond the horizon. The report is built by one pure function from an open connection, used by both
+`GET /api/v1/report` and `resmon report`. Its output is ASCII with character references, inline CSS and SVG only,
+times in UTC. `--deliver` reuses the Phase 2 transports but writes no delivery row, because the command opens the
+database read-only so it can run beside a collector. Slack and Discord receive only a text summary, because their
+incoming webhooks accept no file; email attaches the file and a generic webhook gets it in its JSON.
+
+**Consequences.** (+) Same bytes from API and CLI for the same range and clock (tested). (+) Opens offline and
+prints on A4; safe to email. (+) No schema change. (−) A linear trend ignores cycles (log rotation, cleanups), so
+the panel and report say it is not a prediction. (−) Report deliveries do not appear in the delivery history.
+(−) A Render Cron Job cannot read the web service's disk, so hosted reports are download-only.
+
+**Related.** OE-02, P-31, C-03, V2-D05, `ROADMAP_V2.md` Phase 6, `API_SPECIFICATION.md` §4.14–4.15,
+`PROJECT_SPECIFICATION.md` §6.7, `DASHBOARD_SPECIFICATION.md` §17.
+
+---
+
+## D-041 — `resmon watch`: database-only, plain output unless a VT terminal
+
+**Date.** 2026-12-22 · **Status.** Accepted
+
+**Context.** v2 Phase 7 adds a terminal view for SSH sessions. It could poll the HTTP API or read the database, and
+it had to stay dependency-free and testable without sleeping.
+
+**Decision.** Read the local SQLite file read-only, like `resmon report`. No server, port, token, or login is
+needed, and the view works next to `resmon collect`. Output is plain `print`-style text. A clear-screen sequence is
+added only when stdout is a terminal that accepts VT sequences (on Windows, enabled through `SetConsoleMode`), and
+colour only when also not disabled by `--no-color` or `NO_COLOR`. No curses or other library is used. Clock,
+sleeper, and opener are injected, so tests cover timing, Ctrl+C, and lock retries without real waits.
+
+**Consequences.** (+) Works over SSH with nothing but Python. (+) Piped output is greppable ASCII. (+) No load on
+the web server. (−) It cannot watch a remote database across the network; that needs SSH. (−) It redraws the whole
+frame each refresh instead of updating cells, which is fine at the 500 ms floor.
+
+**Related.** `ROADMAP_V2.md` Phase 7, `PROJECT_SPECIFICATION.md` §6.8, D-040.
+
+---
+
 ## Open decisions (none remaining)
 
 All six items raised during the documentation phase are now closed. `PROJECT_SPECIFICATION.md` §13 keeps the

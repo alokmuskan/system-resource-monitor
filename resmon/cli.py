@@ -484,6 +484,90 @@ def _db_export(args: argparse.Namespace, db_path: str, *, write: Callable[[str],
     return 0
 
 
+def cmd_report(args: argparse.Namespace, config: Config, *, write_err: Callable[[str], None],
+               clock: object | None = None) -> int:
+    """v2 Phase 6: standalone HTML report from a read-only database.
+
+    Exit codes: 0 ok; 1 storage unavailable or delivery failed (the file is still written);
+    2 invalid range. HTML goes to stdout unless ``--out`` is given; messages go to stderr.
+    """
+    import time
+
+    from resmon import export, report
+    from resmon.alerts import AlertError, AlertService
+    from resmon.storage.db import StorageUnavailable, connect_readonly
+
+    wall_ms = getattr(clock, "wall_ms", None)
+    now = int(wall_ms()) if callable(wall_ms) else int(time.time() * 1000)
+    try:
+        if args.last:
+            from_ms: int | None = export.parse_time(f"-{args.last}", now_ms=now)
+            to_ms: int | None = now
+        elif args.from_ is not None or args.to is not None:
+            from_ms = None if args.from_ is None else export.parse_time(args.from_, now_ms=now)
+            to_ms = None if args.to is None else export.parse_time(args.to, now_ms=now)
+        else:
+            from_ms, to_ms = now - report.WINDOWS_MS[report.DEFAULT_WINDOW], now
+        start, end = report.resolve_range(window=None, from_ms=from_ms, to_ms=to_ms,
+                                          now_ms=now)
+    except (export.ExportError, report.ReportError) as exc:
+        write_err(f"error: {exc}")
+        return 2
+
+    try:
+        con = connect_readonly(config.storage.path)
+    except StorageUnavailable as exc:
+        write_err(f"error: {exc}")
+        return 1
+    try:
+        inputs = report.owner_inputs(con, config, from_ms=start, to_ms=end, now_ms=now)
+        document = report.build(con, inputs)
+        text = report.summary_text(con, inputs)
+    finally:
+        con.close()
+
+    name = report.filename(start, end)
+    if args.out:
+        Path(args.out).write_text(document, encoding="ascii", newline="\n")
+        write_err(f"report {_fmt_ts(start)} -> {_fmt_ts(end)} written to {args.out} "
+                  f"({_fmt_bytes(len(document))})")
+    else:
+        sys.stdout.write(document)
+        sys.stdout.flush()
+
+    if args.deliver:
+        try:
+            AlertService(config).send_report(
+                args.deliver, subject=f"resmon report {_fmt_ts(start)} - {_fmt_ts(end)}",
+                text=text, html_doc=document, filename=name, from_ms=start, to_ms=end)
+        except AlertError as exc:
+            write_err(f"error: report delivery failed: {exc}")
+            return 1
+        write_err(f"report delivered via {args.deliver}")
+    return 0
+
+
+def cmd_watch(args: argparse.Namespace, config: Config, *, write_err: Callable[[str], None],
+              clock: object | None = None, sleep: Callable[[float], None] | None = None) -> int:
+    """v2 Phase 7: live terminal view of the local database (read-only, no HTTP)."""
+    import os
+    import time
+
+    from resmon import watch
+
+    if args.refresh_ms < watch.MIN_REFRESH_MS:
+        write_err(f"note: --refresh-ms raised to the {watch.MIN_REFRESH_MS} ms minimum")
+    wall_ms = getattr(clock, "wall_ms", None)
+    now_ms: Callable[[], int] = (wall_ms if callable(wall_ms)
+                                 else lambda: int(time.time() * 1000))
+    ansi = watch.ansi_supported(sys.stdout)
+    return watch.run(
+        config, out=sys.stdout, err=write_err, now_ms=now_ms, sleep=sleep or time.sleep,
+        refresh_ms=args.refresh_ms, count=1 if args.once else args.count, ansi=ansi,
+        color=not watch.color_disabled(args.no_color, os.environ),
+    )
+
+
 def cmd_calibrate(args: argparse.Namespace, config: Config, *, write: Callable[[str], None],
                   write_err: Callable[[str], None]) -> int:
     """Suggest thresholds from recorded normal use, with replayed evidence (ANOMALY §9 step 7)."""
@@ -549,6 +633,16 @@ def cmd_calibrate(args: argparse.Namespace, config: Config, *, write: Callable[[
 # --------------------------------------------------------------------------------------
 
 
+def _positive_int(text: str) -> int:
+    try:
+        number = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a whole number: {text!r}") from None
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be 1 or more")
+    return number
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="resmon",
@@ -589,6 +683,27 @@ def build_parser() -> argparse.ArgumentParser:
     cal.add_argument("--write", metavar="PATH",
                      help="create this config file with the suggestion (never overwrites)")
 
+    rep = sub.add_parser("report", help="write a standalone HTML report (read-only)")
+    rep.add_argument("--last", metavar="SPAN", help="report the last SPAN, e.g. 24h, 7d "
+                     "(default 24h)")
+    rep.add_argument("--from", dest="from_", metavar="TIME",
+                     help="start: epoch ms, ISO local time, or -30m / -2h / -1d")
+    rep.add_argument("--to", metavar="TIME", help="end (default: now)")
+    rep.add_argument("--format", choices=["html"], default="html")
+    rep.add_argument("--out", metavar="PATH", help="write to this file (default: stdout)")
+    rep.add_argument("--deliver", choices=["webhook", "email"],
+                     help="also send through a configured alert channel")
+
+    watch_p = sub.add_parser("watch", help="live readings in the terminal (read-only, no server)")
+    watch_p.add_argument("--refresh-ms", type=int, default=2000, metavar="MS",
+                         help="time between frames (default 2000, minimum 500)")
+    frames = watch_p.add_mutually_exclusive_group()
+    frames.add_argument("--count", type=_positive_int, metavar="N",
+                        help="print N frames, then exit")
+    frames.add_argument("--once", action="store_true", help="print one frame and exit")
+    watch_p.add_argument("--no-color", action="store_true",
+                         help="no colour (NO_COLOR also works); the screen is still cleared")
+
     db = sub.add_parser("db", help="database maintenance")
     db_sub = db.add_subparsers(dest="db_command", required=True)
     db_sub.add_parser("init", help="create or migrate the schema")
@@ -618,6 +733,7 @@ def main(
     source: object | None = None,
     stdout: Callable[[str], None] | None = None,
     stderr: Callable[[str], None] | None = None,
+    sleep: Callable[[float], None] | None = None,
 ) -> int:
     """Entry point. The keyword-only injections exist so tests run the real code path offline."""
     write: Callable[[str], None] = stdout or (lambda text="": print(text, file=sys.stdout))
@@ -651,6 +767,10 @@ def main(
         return cmd_db(args, config, write=write, write_err=write_err)
     if args.command == "calibrate":
         return cmd_calibrate(args, config, write=write, write_err=write_err)
+    if args.command == "report":
+        return cmd_report(args, config, write_err=write_err, clock=clock)
+    if args.command == "watch":
+        return cmd_watch(args, config, write_err=write_err, clock=clock, sleep=sleep)
     if args.command == "run":
         return cmd_run(args, config, write_err=write_err, clock=clock, source=source,
                        sources=sources)

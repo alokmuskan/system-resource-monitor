@@ -10,6 +10,57 @@ labelled explicitly, because a version number that implies working software when
 
 ## [Unreleased]
 
+### Added — v2 Phase 7: `resmon watch` terminal view
+
+- **Command:** `resmon watch [--refresh-ms 2000] [--count N | --once] [--no-color]` prints the newest stored sample
+  from the local database (read-only, no server, no network): local time, sample age, CPU, memory, disk I/O, disk
+  space, network, and open anomaly episodes by severity, in binary units with `n/a` for missing values. `STALE`
+  appears when the newest sample is older than 3 × its interval. The refresh floor is 500 ms.
+- **Terminal handling:** clear screen and colour only on a VT-capable terminal (Windows console VT enabled via
+  `SetConsoleMode`); colour marks values at or above the effective static limits and open critical episodes, and is
+  removed by `--no-color` or `NO_COLOR`. Piped output is plain ASCII without escape codes.
+- **Errors:** missing, empty, locked, or damaged databases print one clear line and exit `2`; database errors are
+  retried once after 0.5 s. Ctrl+C exits `0`.
+- **Repository:** `open_event_counts` (open episodes per severity).
+- **Docs:** README, DEPLOYMENT (local-database scope; SSH for servers), PROJECT §6.8, docs page, ROADMAP, D-041.
+- **Tests:** `tests/test_watch.py` adds 20 tests with an injected clock and sleeper: units and counts, stale
+  boundary, gap rows, `--count`/`--once`/refresh floor, Ctrl+C, argument errors, missing/empty/corrupt/locked
+  databases, transient read retry, TTY clear and colour vs `--no-color`, aligned columns with colour, ANSI
+  detection, age formatting, and no database write. Full suite: 263 passed; `ruff check .` clean.
+
+### Added — v2 Phase 6: capacity forecast and standalone HTML reports
+
+- **Forecast:** `resmon/forecast.py` fits a least-squares line through the stored used space of the monitored path
+  in one SQL aggregate. It ignores gap rows, null values, and rows with a different total size. States:
+  `insufficient_data` (below `[forecast] min_samples` = 12 or `min_span_hours` = 1.0), `not_rising` (no date),
+  `rising` (dates to 90 % and 100 %, `reached`, or `beyond_horizon` past 10 years). New `GET /api/v1/forecast`
+  (`window=1h|6h|24h|7d`, default `7d`).
+- **Reports:** `resmon/report.py` renders one self-contained ASCII HTML file with host facts, summary statistics,
+  four inline SVG charts (≤ 240 points, broken at gaps, limit lines), anomaly episodes (newest 200), the forecast,
+  effective thresholds, and notes on unavailable metrics and gaps. A4 print CSS; no scripts, fonts, images, or
+  external references; times in UTC. New `GET /api/v1/report` (`window` or `from`/`to`, ≤ 31 days) with a download
+  filename, and `resmon report --last 24h | --from/--to [--out PATH] [--deliver webhook|email]`. Both render the
+  same bytes for the same range and clock. Demo guests get a sample report with fictional host facts.
+- **Delivery:** `AlertMessage` gains an optional attachment. Email attaches the report, a generic webhook gets
+  `report_html` in its JSON, Slack/Discord get a one-line summary. Delivery failure exits `1` after the file is
+  written; a bad range exits `2`. The CLI opens the database read-only and writes no delivery row.
+- **Dashboard:** new **11 Capacity forecast** panel (used percent, trend, dates only when rising, method note,
+  refreshed every 60 s) and an **HTML report** download link. Alert delivery, Thresholds, and Window statistics are
+  renumbered 12 to 14. Checked with headless Edge in dark and light themes at 1280 px and 390 px.
+- **Config:** `[forecast] min_samples` (≥ 2) and `min_span_hours` (> 0), validated at startup.
+- **Docs:** API §4.14–4.15, PROJECT §6.7, DASHBOARD §17, DEPLOYMENT (report command, Task Scheduler and cron;
+  a Render Cron Job cannot read the web service's SQLite disk), README, docs page, ROADMAP, D-040.
+- **Tests:** `tests/test_forecast_report.py` adds 22 tests: known slope and ETA, 7-day precision, flat/falling,
+  sparse, gapped and resized-volume data, horizon and reached targets, config validation, standalone/ASCII/escaping
+  checks, missing metrics, range rules, API headers and errors, API-vs-CLI parity, demo/locked/CSRF, CLI file and
+  exit codes, webhook/email delivery and failures with fakes, SMTP attachment, and no database write. Full suite:
+  243 passed; `ruff check .` clean.
+
+### Fixed — v2 Phase 6
+
+- The demo disk grew about 24 000× too fast and reached its cap after about 1.6 hours; it now grows about 2 GiB per
+  day, so the demo forecast shows a realistic rising trend.
+
 ### Added — v2 Phase 5: per-volume storage and per-adapter network views
 
 - **Live breakdowns:** `resmon/collector/breakdowns.py` adds `BreakdownMonitor` with two daemon threads separate

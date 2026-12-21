@@ -70,6 +70,8 @@ by the contract test T-API-09, which asserts the presence and required fields of
 | 21 | GET | `/metrics` | Prometheus text exposition, off by default (§4.12; not part of the JSON API) | never; scraped by Prometheus |
 | 22 | GET | `/api/v1/volumes` | Live used/total space per local volume (§4.13; not stored) | every P-04 |
 | 23 | GET | `/api/v1/interfaces` | Live send/receive rate per network adapter (§4.13; not stored) | every P-04 |
+| 24 | GET | `/api/v1/forecast` | Linear disk-space trend and fill-up estimate for the monitored path (§4.14) | every 60 s |
+| 25 | GET | `/api/v1/report` | Standalone HTML report download for a window or range (§4.15) | on click |
 
 Deliberately absent: other mutation endpoints (pause/resume is OE-06), history delete endpoints (pruning is a CLI/ops
 concern), per-process endpoints (OE-01), and export endpoints (OE-02) when not enabled. Mutations exist only for
@@ -794,6 +796,52 @@ for interfaces, `warming_up` with adapters listed.
 - Sorted by `name`, case-insensitive. Adapter rates can double-count VPN/virtual traffic, and Windows does not
   count loopback traffic (L-04).
 - `/api/v1/system` keeps its startup `volumes` and `interfaces` fields for compatibility.
+
+### 4.14 `GET /api/v1/forecast` — capacity forecast (v2 Phase 6)
+
+Query: `window` = `1h` | `6h` | `24h` | `7d` (default `7d`); anything else → `422 invalid_parameter`. The window
+ends at the server's current time. Read-only; `locked` → `401`; `demo` → the sample disk from the demo database.
+
+Method: an ordinary least-squares line through the stored `disk_space_used_bytes` of non-gap samples, computed in
+one SQL aggregate. Rows whose `disk_space_total_bytes` differs from the newest reading (the volume was resized or
+replaced) and rows with a null value are left out. It is a trend of recorded usage, not a prediction of workload.
+
+```json
+{
+  "window": "7d", "from_ms": 1797284373942, "to_ms": 1797889173942,
+  "method": "Simple linear trend (least squares) of recorded used space; it is not a prediction of future workload.",
+  "min_samples": 12, "min_span_hours": 1.0,
+  "current": {"ts_ms": 1797889168912, "used_bytes": 129385934848, "total_bytes": 274877906944, "used_percent": 47.1},
+  "samples": 4332, "span_hours": 6.0, "trend_bytes_per_day": 2040109465.6,
+  "state": "rising", "message": "Used space is rising by about 1.9 GiB per day.",
+  "targets": [
+    {"percent": 90, "state": "estimated", "eta_ms": 1802806968912, "days": 56.9, "message": null},
+    {"percent": 100, "state": "estimated", "eta_ms": 1803951768912, "days": 70.2, "message": null}
+  ]
+}
+```
+
+- `state`: `insufficient_data` (fewer than `forecast.min_samples` readings, or less than `forecast.min_span_hours`
+  between the first and last; `trend_bytes_per_day` is `null`), `not_rising` (slope ≤ 0; no targets), or `rising`.
+- `targets` are only present for `rising`. Each is `estimated` (with `eta_ms`/`days` measured from the newest
+  reading), `reached` (already at or above the target), or `beyond_horizon` (more than 10 years away; `eta_ms` null).
+- `current` is the newest valid reading in the window, or `null` when there is none.
+
+### 4.15 `GET /api/v1/report` — standalone HTML report (v2 Phase 6)
+
+Query: either `window` = `1h` | `6h` | `24h` | `7d` (default `24h`) or `from` (+ optional `to`, default now) in epoch
+ms. Mixing both, `to` without `from`, `from >= to` or a range over 31 days → `400` (`invalid_parameter` for a bad
+window, else `invalid_range`). Response: `200`, `Content-Type: text/html; charset=utf-8`,
+`Content-Disposition: attachment; filename="resmon-report-YYYYMMDD-HHMMSSZ-YYYYMMDD-HHMMSSZ.html"` (UTC).
+
+The document is one self-contained ASCII file: inline CSS with A4 print rules, inline SVG charts (≤ 240 points each,
+broken at gaps), no scripts, fonts, images or links. It holds host facts from the newest collector run, summary
+statistics, the effective thresholds (including a saved dashboard override), anomaly episodes (newest 200), the
+capacity forecast over the report range, and notes on unavailable metrics and gaps. Times are UTC. `resmon report`
+renders the same bytes for the same database, range and clock.
+
+`locked` → `401`. `demo` → a sample report from the demo database with fictional host facts and default
+thresholds; the real host never appears.
 
 ---
 

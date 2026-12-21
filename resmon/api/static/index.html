@@ -209,9 +209,27 @@
       <p class="note breakdown-foot">Adapter rates can double-count traffic that passes through VPN or virtual adapters. Windows does not count loopback traffic.</p>
     </section>
 
+    <section class="panel forecast-panel" aria-labelledby="forecast-title">
+      <div class="events-head">
+        <h2 id="forecast-title"><span class="fig-index">11</span>Capacity forecast</h2>
+        <span id="forecast-meta" class="muted"></span>
+      </div>
+      <div class="forecast-grid">
+        <div class="forecast-now">
+          <div id="forecast-used" class="forecast-big">&ndash;</div>
+          <div id="forecast-used-detail" class="muted"></div>
+        </div>
+        <div>
+          <p id="forecast-state" class="forecast-state">loading&hellip;</p>
+          <dl id="forecast-list" class="forecast-list" hidden></dl>
+        </div>
+      </div>
+      <p id="forecast-method" class="note"></p>
+    </section>
+
     <section class="panel alerts-panel" id="alerts-panel" aria-labelledby="alerts-title">
       <div class="events-head">
-        <h2 id="alerts-title"><span class="fig-index">11</span>Alert delivery</h2>
+        <h2 id="alerts-title"><span class="fig-index">12</span>Alert delivery</h2>
         <span id="alerts-meta" class="muted">loading…</span>
       </div>
       <p id="alerts-demo-note" class="alerts-note" hidden>Sign in as owner to manage alert delivery and see delivery history for this host.</p>
@@ -248,7 +266,7 @@
 
     <section class="panel thresholds-panel" id="thresholds-panel" aria-labelledby="thresholds-title">
       <div class="events-head">
-        <h2 id="thresholds-title"><span class="fig-index">12</span>Thresholds</h2>
+        <h2 id="thresholds-title"><span class="fig-index">13</span>Thresholds</h2>
         <span id="thresholds-meta" class="muted">loading…</span>
       </div>
       <p id="thresholds-demo-note" class="alerts-note" hidden>Sign in as owner to edit thresholds for this host.</p>
@@ -391,13 +409,14 @@
 
     <section class="panel summary" aria-labelledby="summary-title">
       <div class="events-head">
-        <h2 id="summary-title"><span class="fig-index">13</span>Window statistics</h2>
+        <h2 id="summary-title"><span class="fig-index">14</span>Window statistics</h2>
         <div class="downloads" aria-label="Download this window">
           <span class="muted">Download:</span>
           <a id="dl-samples" href="#" download>samples CSV</a>
           <a id="dl-wide" href="#" download>samples CSV (wide)</a>
           <a id="dl-events" href="#" download>events CSV</a>
           <a id="dl-json" href="#" download>JSON</a>
+          <a id="dl-report" href="#" download>HTML report</a>
         </div>
       </div>
       <div class="table-scroll">

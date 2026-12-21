@@ -49,3 +49,17 @@ Temporary screenshots were used for review and are not kept in the repository. H
 | First adapter read | `state = warming_up` | API lists adapters with `null` rates and availability `warming_up`; the next read (5 s) has numbers (`Wi-Fi` 968.7 / 43 939.7 B/s) |
 | `resmon serve`, dark theme | `state = not_collecting` | Both panels show `Live breakdowns need the collector on this machine. Start with python -m resmon run.`; no table; no `0` values |
 | Demo guest, light theme | Auth on, `public_demo = "sample"` | Volumes `/`, `/data`, `/var/log`, `/mnt/backup` (32.8–89.0 %); adapters `eth0`, `lo`, `wg0`, `wlan0`; `wlan0` reads `measuring…`; no real mount or adapter name in the page |
+
+## v2 Phase 6 capacity forecast panel and HTML report (headless Edge, 2026-12-22)
+
+Temporary screenshots were used for review and are not kept in the repository.
+
+| Case | State | Observed |
+|---|---|---|
+| `resmon run`, dark theme, 1280 px, fresh database | `insufficient_data` | Panel 11 full width: `90.1 %`, `216.9 GiB of 240.7 GiB`, **Not enough data.** with the sample count and the 12 samples / 1.0 h rule; only `Data used` is listed; no trend and no date |
+| Demo guest, light theme, 1280 px | `rising` | `47.1 %` of 256.0 GiB; trend `+1.9 GiB per day`; `Reaches 90 %` Feb 17, 2027 (56.9 days); `Reaches 100 %` Mar 2, 2027 (2.3 months); method note under the panel |
+| Demo guest, 390 px (iframe wrapper) | Same | Used percent above the state text; list fits; no horizontal overflow in the panel |
+| Download row | All modes | `HTML report` link next to `JSON`; points at `/api/v1/report?from=…&to=…` for the selected window |
+| HTML report, 1000 px | Owner, 1 h window | Sections Host, Summary, Charts (4 inline SVG, full width, limit lines dashed red, a limit above the axis is noted in the caption), Anomaly episodes, Capacity forecast, Thresholds, Notes; 10.7 KiB; no `http`, `<script>`, `<link>`, `<img>` or `url(` |
+| HTML report printed to PDF (headless Edge) | A4 | `--print-to-pdf` produced an 86 KiB PDF without errors; page breaks were not inspected page by page |
+| Demo HTML report | Demo guest | `resmon report (sample demo)`, host `demo-node`; the real host name does not occur in the file |

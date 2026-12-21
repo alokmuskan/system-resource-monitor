@@ -539,3 +539,24 @@ State rules (both panels fetch on every poll; the endpoints read only an in-memo
 | `not_collecting` | `Live breakdowns need the collector on this machine. Start with python -m resmon run.` |
 | `unsupported`, `access_denied`, `error`, or no answer | `unavailable: …` with the reason |
 | Demo guest | The fixed sample volumes and adapters from the API; no real names |
+
+## 17. v2 Phase 6: capacity forecast and HTML report link
+
+A full-width panel **11 Capacity forecast** after the two breakdown panels; Alert delivery, Thresholds, and Window
+statistics are renumbered 12, 13, and 14. It reads `GET /api/v1/forecast?window=7d` once at load and then at most
+every 60 s (the trend changes slowly and disk space is sampled at the C-03 stride).
+
+| Area | Content |
+|---|---|
+| Left | Used percent of the monitored volume (large mono), `used of total` underneath |
+| Right | State label in bold (`Rising.` / `Not rising.` / `Not enough data.`) followed by the API message |
+| List | `Trend` (signed, per day; hidden while data is insufficient), `Reaches 90 %` and `Reaches 100 %` (only when `rising`: a local date and `in N days/months`, or the API's `beyond the horizon` / `already reached` text), `Data used` (samples and span) |
+| Footer | The method sentence from the API: a linear trend of recorded usage, not a workload prediction |
+
+No date is ever shown for a flat, falling, or sparse series. No answer from the server shows
+`unavailable: the server did not answer`. Below 720 px the two areas stack.
+
+The Window statistics download row gains **HTML report**, a link to `GET /api/v1/report?from=…&to=…` for the
+selected window; the browser downloads one self-contained file (§4.15 of the API specification). Demo guests get
+the sample report.
+

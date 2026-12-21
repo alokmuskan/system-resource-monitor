@@ -17,9 +17,9 @@ from contextlib import contextmanager
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from resmon import export
+from resmon import export, forecast, report
 from resmon.alerts import (
     AlertDeliveryError,
     AlertsDisabledError,
@@ -577,6 +577,53 @@ def api_volumes(request: Request) -> dict[str, Any]:
 def api_interfaces(request: Request) -> dict[str, Any]:
     """Live per-adapter send/receive rates, refreshed every interval; never stored."""
     return _breakdown_payload(request, "interfaces")
+
+
+# --------------------------------------------------------------------------------------
+# 8e. GET /api/v1/forecast and /api/v1/report  (v2 Phase 6)
+# --------------------------------------------------------------------------------------
+
+
+@router.get("/forecast")
+def api_forecast(
+    request: Request,
+    con: ReadConnection,
+    window: str = Query(default=forecast.DEFAULT_WINDOW),
+) -> dict[str, Any]:
+    """Linear disk-space trend for the monitored path; demo guests get the sample disk."""
+    if window not in forecast.WINDOWS_MS:
+        raise ApiError(422, "invalid_parameter",
+                       f"window must be one of {', '.join(forecast.WINDOWS_MS)}")
+    return forecast.forecast_window(con, window=window, now_ms=_now_ms(),
+                                    settings=_config(request).forecast)
+
+
+@router.get("/report")
+def api_report(
+    request: Request,
+    con: ReadConnection,
+    window: str | None = Query(default=None),
+    from_ms: int | None = Query(default=None, alias="from", ge=0),
+    to_ms: int | None = Query(default=None, alias="to", ge=0),
+) -> Response:
+    """Standalone HTML report download. Demo guests get only the sample report."""
+    now = _now_ms()
+    try:
+        start, end = report.resolve_range(window=window, from_ms=from_ms, to_ms=to_ms,
+                                          now_ms=now)
+    except report.ReportError as exc:
+        code = "invalid_parameter" if "window" in str(exc) else "invalid_range"
+        raise ApiError(400, code, str(exc)) from exc
+    config = _config(request)
+    if request_mode(request) == "demo":
+        inputs = report.demo_inputs(config, from_ms=start, to_ms=end, now_ms=now,
+                                    interval_ms=request.app.state.demo.INTERVAL_MS)
+    else:
+        inputs = report.owner_inputs(con, config, from_ms=start, to_ms=end, now_ms=now)
+    document = report.build(con, inputs)
+    name = report.filename(start, end)
+    return Response(content=document, media_type="text/html; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 # --------------------------------------------------------------------------------------

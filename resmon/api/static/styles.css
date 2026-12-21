@@ -393,6 +393,17 @@ figcaption {
 .usage-bar.high > span { background: var(--crit); }
 .usage-text { flex: 0 0 auto; font-variant-numeric: tabular-nums; font-size: 0.68rem; }
 .breakdown-foot { margin-top: 8px; }
+
+/* v2 Phase 6: capacity forecast */
+.forecast-panel { grid-column: 1 / -1; }
+.forecast-grid { display: grid; grid-template-columns: minmax(150px, 220px) minmax(0, 1fr); gap: 18px; margin-top: 10px; }
+.forecast-big { color: var(--ink); font-family: var(--font-mono); font-size: 1.7rem; font-weight: 600; line-height: 1.1; }
+.forecast-state { margin: 0 0 6px; color: var(--ink-2); font-size: 0.82rem; line-height: 1.5; }
+.forecast-state strong { color: var(--ink); }
+.forecast-list { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 14px; margin: 0; font-size: 0.76rem; }
+.forecast-list dt { color: var(--muted); font-family: var(--font-mono); font-size: 0.66rem; }
+.forecast-list dd { margin: 0; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+#forecast-method { margin-top: 10px; }
 .events-head {
   display: flex;
   align-items: baseline;
@@ -588,6 +599,7 @@ th.num, td.num { text-align: right; white-space: nowrap; font-variant-numeric: t
   .charts > .panel:nth-child(5),
   .charts > .panel:nth-child(6) { grid-column: span 6; }
   .processes, .events, .breakdown { grid-column: 1 / -1; }
+  .forecast-grid { grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .proc-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 899px) {

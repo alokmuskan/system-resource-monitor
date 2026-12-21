@@ -93,7 +93,7 @@ adjustments, and sleep/hibernate create gaps that a naive implementation reports
 | GPU, temperature, fan, battery telemetry | `psutil.sensors_*` is absent or unreliable on Windows |
 | Alert delivery (email, Slack, SMS, desktop notifications) | Detection is in scope. v2 Phase 2 adds optional webhook (generic, Slack, Discord) and email delivery, off by default; SMS and desktop delivery remain optional (OE-05) |
 | Cloud/remote storage, ELK integration | Unnecessary infrastructure for a single-machine course project. v2 Phase 4 adds an optional Prometheus `/metrics` endpoint (off by default) so existing tools can scrape current values; resmon does not push to remote storage |
-| Long-term capacity planning, forecasting, ML anomaly models | Out of objective OBJ-4's deterministic, auditable definition |
+| Long-term capacity planning, forecasting, ML anomaly models | Out of objective OBJ-4's deterministic, auditable definition (a plain linear disk-space trend was added in v2 Phase 6, §6.7) |
 | Mobile app, user accounts, RBAC | Not related to the objectives |
 | Log ingestion other than the application's own samples/events | Not a log management product |
 
@@ -103,9 +103,12 @@ login (`RESMON_AUTH_PASSWORD`), signed sessions, and public sample demo mode (`a
 **Phase 3 is implemented:** the dashboard threshold editor with saved overrides in `app_settings` (schema v5),
 source reporting, history replay preview, and live application without a restart. **Phase 4 is implemented:** an
 optional Prometheus `GET /metrics` endpoint (`[metrics] enabled`, `RESMON_METRICS_TOKEN`), off by default.
-**Phase 5 is implemented:** live per-volume storage and per-adapter network tables (OE-04), in memory only. These
+**Phase 5 is implemented:** live per-volume storage and per-adapter network tables (OE-04), in memory only.
+**Phase 6 is implemented:** a linear disk-space trend (`GET /api/v1/forecast`) and standalone HTML reports
+(`GET /api/v1/report`, `resmon report`), both read-only (§6.7). **Phase 7 is implemented:** `resmon watch`, a
+read-only terminal view of the local database (§6.8). These
 are additive and stay off unless configured, so the **v1.0.0** scope and defaults above still describe local use.
-The later phases ( capacity forecasting and HTML reports, `resmon watch`,
+The later phases (
 `resmon init`, container-aware metrics, multi-host) are **not implemented yet**. When a later v2 phase lands,
 update this specification first.
 
@@ -385,6 +388,34 @@ reports `state = "not_collecting"` because it may serve a database recorded on a
 fixed fictional volumes and adapters. Adapter rates follow the total-network guards (RC-04, RC-08, RC-09).
 Measured extra CPU for the two threads: 0.04–0.09 % of one core at 5 s and about 0.5 % at 1 s, where most of the
 cost is the Windows per-adapter counter call (`docs/evidence/measurements.md`).
+
+### 6.7 v2 Phase 6 capacity forecast and HTML reports
+
+| Key | Default | Meaning |
+|---|---|---|
+| `forecast.min_samples` | `12` | Fewest valid disk-space readings before a trend is fitted (must be ≥ 2) |
+| `forecast.min_span_hours` | `1.0` | Shortest time between the first and last reading used (must be > 0) |
+
+The forecast is an ordinary least-squares line through stored `disk_space_used_bytes` for the monitored path
+(non-gap rows with the same `disk_space_total_bytes` as the newest reading). It reports `insufficient_data`,
+`not_rising` (slope ≤ 0, no date) or `rising` with 90 % and 100 % dates; dates more than 10 years away are reported
+as beyond the horizon. It describes recorded usage and is not a workload prediction; ML forecasting stays out of
+scope (§3). Disk space is sampled at the C-03 stride, so a fresh install needs about an hour of data by default.
+
+A report is one self-contained ASCII HTML file (inline CSS and SVG, no scripts or external references) with host
+facts, summary statistics, charts, anomaly episodes, the forecast, effective thresholds and notes on unavailable
+metrics and gaps. `resmon report` opens the database read-only and writes nothing to it; `--deliver webhook|email`
+reuses the Phase 2 alert channels (email attaches the file, a generic webhook receives the HTML in its JSON, Slack
+and Discord receive a text summary). The API and the CLI render identical bytes for the same range and clock.
+
+### 6.8 v2 Phase 7 terminal view
+
+No config key. `resmon watch` opens the configured database read-only and prints the newest sample every
+`--refresh-ms` (default 2000, floor 500): local time, sample age, CPU %, memory %, disk read/write, disk space,
+network sent/received (binary units, `n/a` when missing) and open anomaly episodes by severity. A sample older than
+3 × its interval is marked `STALE` (the dashboard's rule). Escape codes are written only to a VT-capable terminal;
+colour also respects `--no-color` and `NO_COLOR`. A missing, empty, locked or damaged database exits with code 2;
+a failed open or read is retried once after 0.5 s. No HTTP server or network request is involved.
 
 ## 7. Units, timestamps, and data conventions
 

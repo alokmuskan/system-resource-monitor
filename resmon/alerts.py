@@ -158,6 +158,8 @@ class AlertMessage:
     subject: str
     message: str
     payload: dict[str, Any]
+    # (filename, MIME type, bytes); email attaches it. Only reports use it (v2 Phase 6).
+    attachment: tuple[str, str, bytes] | None = None
 
 
 def make_message(
@@ -263,6 +265,10 @@ class SmtpTransport:
         mail["From"] = self._from
         mail["To"] = ", ".join(self._to)
         mail.set_content(message.message)
+        if message.attachment is not None:
+            name, mime, data = message.attachment
+            maintype, _, subtype = mime.partition("/")
+            mail.add_attachment(data, maintype=maintype, subtype=subtype, filename=name)
         try:
             if self._use_tls and self._port == 465:
                 server: smtplib.SMTP = smtplib.SMTP_SSL(
@@ -717,6 +723,45 @@ class AlertService:
                 channel, delivery, f"could not send test message to {channel}: {error}"
             )
         return delivery
+
+
+    def send_report(
+        self, channel: str, *, subject: str, text: str, html_doc: str, filename: str,
+        from_ms: int, to_ms: int,
+    ) -> None:
+        """Send one HTML report now (``resmon report --deliver``); no delivery row is written.
+
+        Email attaches the file. A ``generic`` webhook gets the HTML in its JSON payload; Slack
+        and Discord webhooks get only the text summary, because their incoming webhooks take no
+        file. Raises :class:`AlertError` subclasses with a safe message.
+        """
+        if not self.config.alerts.enabled:
+            raise AlertsDisabledError("alerts are disabled; set [alerts] enabled = true")
+        if channel not in CHANNELS or channel not in self.transports:
+            state = self._channels.get(channel, {})
+            reason = state.get("reason") or f"{channel} channel is not enabled"
+            raise ChannelNotConfiguredError(f"{channel} channel is not ready: {reason}")
+        payload = {
+            "trigger": "report",
+            "message": text,
+            "from_ms": from_ms,
+            "to_ms": to_ms,
+            "filename": filename,
+            "report_html": html_doc,
+            "app_version": __version__,
+        }
+        message = AlertMessage(
+            trigger="report", channel=channel, event_id=None, subject=subject, message=text,
+            payload=payload,
+            attachment=(filename, "text/html", html_doc.encode("utf-8")),
+        )
+        try:
+            self.transports[channel].send(message)
+        except Exception as exc:  # noqa: BLE001 - a safe message for any transport error
+            raise AlertDeliveryError(
+                channel, None, f"could not send report to {channel}: "
+                f"{sanitize_transport_error(channel, exc)}"
+            ) from None
 
 
 # --------------------------------------------------------------------------------------

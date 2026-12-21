@@ -305,6 +305,36 @@ interval and a volume scan every 30 intervals. They only keep a live snapshot in
 this machine. On Render the tables show the server's own volumes and adapters, and demo guests see fixed sample
 names only.
 
+#### Terminal view (v2 Phase 7)
+
+No setting is needed. `python -m resmon watch [--refresh-ms 2000] [--count N | --once] [--no-color]` opens the
+database at `--db` / `storage.path` read-only and prints the newest sample every refresh (minimum 500 ms). It makes
+no HTTP or network request and does not collect: run it on the machine that holds the database, next to
+`resmon run` or `resmon collect` (over SSH for a server). It cannot watch the Render demo from your laptop, because
+that database lives on the Render disk. In a terminal it clears the screen and colours values at or above the
+effective static limits; piped or redirected output is plain ASCII with no escape codes. `--no-color` or a
+non-empty `NO_COLOR` removes colour. Exit codes: `0` after `--once`/`--count` or Ctrl+C, `2` when the database is
+missing, empty, locked (after one retry), or damaged.
+
+#### Capacity forecast and HTML reports (v2 Phase 6)
+
+`[forecast] min_samples` (default 12) and `min_span_hours` (default 1.0) control when a disk trend is shown; until
+then the dashboard says "Not enough data". Disk space is read every 30 intervals, so with the default 5 s interval
+the first estimate appears after about an hour of collection.
+
+```powershell
+python -m resmon report --last 24h --out report.html          # file; omit --out for stdout
+python -m resmon report --from=-7d --out week.html            # write negative times as --from=-7d
+python -m resmon report --last 24h --out r.html --deliver email
+```
+
+The command opens the database read-only, so it is safe to run while `resmon run` is collecting. Exit codes: `0`
+ok, `2` invalid range (over 31 days, `from >= to`), `1` database unavailable or delivery failed (the file is still
+written first). `--deliver webhook|email` needs `[alerts] enabled = true` and a ready channel (§3.3 alert
+settings); email attaches the HTML file, a generic webhook receives it as `report_html` in the JSON body, and
+Slack/Discord receive a one-line summary because their incoming webhooks accept no file. Report deliveries are not
+written to the delivery history (the database is read-only here).
+
 ### 3.4 Validation
 
 Invalid configuration fails **at startup**, before any collection:
@@ -488,6 +518,23 @@ systemctl --user enable --now resmon.service
 
 Both rely on the application's own start/stop ordering (`SYSTEM_ARCHITECTURE.md` §7); do not add a second
 supervisor around a process that already manages its collector thread.
+
+**Scheduled reports (v2 Phase 6).** Run `resmon report` on the machine that holds the database:
+
+```text
+Windows Task Scheduler, daily at 08:00:
+Program:   D:\...\system-resource-monitor\.venv\Scripts\python.exe
+Arguments: -m resmon report --last 24h --out reports\daily.html --deliver email
+Start in:  D:\...\system-resource-monitor
+```
+
+```cron
+0 8 * * * cd $HOME/system-resource-monitor && .venv/bin/python -m resmon report --last 24h --out reports/daily.html --deliver email
+```
+
+A Render Cron Job cannot do this for the hosted demo: it runs in a separate container without the web service's
+disk, so it cannot read that SQLite file. On Render, download a report from the dashboard or
+`GET /api/v1/report` instead.
 
 ---
 

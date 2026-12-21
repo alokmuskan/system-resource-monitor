@@ -36,10 +36,11 @@ load can take 30–60 seconds, and its SQLite history resets when Render restart
 network, OE-06 pause/resume, OE-07 adaptive sampling, OE-08/09 (out of scope for v1.0).
 
 **v2 progress:** Phase 1 (owner login and public sample demo mode), Phase 2 (webhook and email alert delivery),
-Phase 3 (dashboard threshold editor with history replay), Phase 4 (Prometheus metrics endpoint), and Phase 5
-(live per-volume and per-adapter views) are done. The remaining phases are capacity forecast and HTML reports, `resmon watch`, `resmon init`,
-container-aware metrics, and multi-host monitoring. See [`docs/ROADMAP_V2.md`](docs/ROADMAP_V2.md) for scope,
-order, and acceptance tests. The full test suite is 221 tests.
+Phase 3 (dashboard threshold editor with history replay), Phase 4 (Prometheus metrics endpoint), Phase 5
+(live per-volume and per-adapter views), Phase 6 (capacity forecast and HTML reports), and Phase 7 (`resmon watch`
+terminal view) are done. The remaining phases are `resmon init`, container-aware metrics, and multi-host
+monitoring. See [`docs/ROADMAP_V2.md`](docs/ROADMAP_V2.md) for scope, order, and acceptance tests. The full test
+suite is 263 tests.
 
 ### Measured on the development laptop (12 logical CPUs, Windows 11)
 
@@ -159,6 +160,30 @@ rechecked every 30 intervals) and **Network by adapter** (send and receive rate 
 They come from `GET /api/v1/volumes` and `GET /api/v1/interfaces`, are live only, and are never stored, so the
 database does not grow. Adapter rates can double-count VPN/virtual adapters, and Windows does not count loopback
 traffic. `resmon serve` shows "needs the collector on this machine"; demo guests see sample volumes and adapters.
+
+### Terminal view: `resmon watch`
+
+```powershell
+python -m resmon watch                 # refresh every 2 s until Ctrl+C
+python -m resmon watch --once          # one frame, e.g. in a script
+python -m resmon watch --count 10 --refresh-ms 1000 --no-color
+```
+
+Shows the newest stored sample (CPU, memory, disk I/O and space, network, open anomalies) and a `STALE` warning
+when no sample arrived for 3 intervals. It reads the **local** database read-only and needs no server, so another
+process must be collecting (`resmon run` or `resmon collect`). For a remote machine, SSH in and run it there.
+Missing, empty, locked, or damaged databases give a one-line error and exit code 2.
+
+### Capacity forecast and HTML reports
+
+The **Capacity forecast** panel fits a straight line through the recorded used space of the monitored volume and
+shows the trend per day and, only when it is rising, the dates it would reach 90 % and 100 %. With fewer than 12
+readings or less than an hour of data it says "Not enough data" instead of guessing (`[forecast]` settings).
+
+`python -m resmon report --last 24h --out report.html` writes one self-contained HTML file (summary, charts,
+anomaly episodes, forecast, thresholds, notes) that opens offline and prints on A4. Add `--deliver email` or
+`--deliver webhook` to send it through the alert channels. The dashboard's **HTML report** link downloads the same
+file for the selected window. See [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) for scheduling.
 
 **Live demo:** [https://resmon-ztd2.onrender.com/](https://resmon-ztd2.onrender.com/) — overview page, dashboard, docs and API on the hosted server.
 

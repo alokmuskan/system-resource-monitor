@@ -92,6 +92,10 @@ use_tls = true               # STARTTLS (port 465 uses implicit TLS)
 [metrics]
 enabled = false              # v2 Phase 4: Prometheus GET /metrics; token from RESMON_METRICS_TOKEN (secret)
 
+[forecast]                   # v2 Phase 6: linear disk-space trend (dashboard, /api/v1/forecast, reports)
+min_samples = 12             # fewest valid disk-space readings before a trend is fitted (>= 2)
+min_span_hours = 1.0         # shortest time between first and last reading used (> 0)
+
 [logging]
 path = "logs/resmon.log"      # P-30
 level = "INFO"

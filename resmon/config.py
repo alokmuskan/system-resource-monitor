@@ -171,6 +171,13 @@ class MetricsConfig:
 
 
 @dataclass(frozen=True)
+class ForecastConfig:
+    # v2 Phase 6: below either limit the disk forecast state is "insufficient_data".
+    min_samples: int = 12
+    min_span_hours: float = 1.0
+
+
+@dataclass(frozen=True)
 class LoggingConfig:
     path: str = "logs/resmon.log"  # P-30
     level: str = "INFO"
@@ -184,6 +191,7 @@ class Config:
     anomaly: AnomalyConfig = field(default_factory=AnomalyConfig)
     alerts: AlertsConfig = field(default_factory=AlertsConfig)
     metrics: MetricsConfig = field(default_factory=MetricsConfig)
+    forecast: ForecastConfig = field(default_factory=ForecastConfig)
     logging: LoggingConfig = field(default_factory=LoggingConfig)
 
     @property
@@ -414,6 +422,14 @@ def validate(config: Config) -> None:
         raise ConfigError(f"alerts.email.port must be between 1 and 65535, got {email.port}")
     if any(not address.strip() for address in email.to):
         raise ConfigError("alerts.email.to entries must not be empty")
+    if config.forecast.min_samples < 2:
+        raise ConfigError(
+            f"forecast.min_samples must be at least 2, got {config.forecast.min_samples}"
+        )
+    if not config.forecast.min_span_hours > 0:
+        raise ConfigError(
+            f"forecast.min_span_hours must be greater than 0, got {config.forecast.min_span_hours}"
+        )
 
 
 def fields_of_retention(config: Config) -> list[tuple[str, int]]:

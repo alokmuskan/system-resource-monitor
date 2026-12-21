@@ -514,9 +514,80 @@ def count_open_events(con: sqlite3.Connection) -> int:
         "SELECT COUNT(*) FROM anomaly_events WHERE ended_at_ms IS NULL").fetchone()[0])
 
 
+def open_event_counts(con: sqlite3.Connection) -> dict[str, int]:
+    """Open episodes per severity (``resmon watch``); severities with none are omitted."""
+    rows = con.execute(
+        "SELECT severity, COUNT(*) FROM anomaly_events WHERE ended_at_ms IS NULL "
+        "GROUP BY severity").fetchall()
+    return {str(severity): int(count) for severity, count in rows}
+
+
 def count_samples(con: sqlite3.Connection) -> int:
     """Stored sample rows; the ``/metrics`` scrape needs only this, not ``table_counts``."""
     return int(con.execute("SELECT COUNT(*) FROM samples").fetchone()[0])
+
+
+# --------------------------------------------------------------------------------------
+# Capacity forecast and report facts (v2 Phase 6)
+# --------------------------------------------------------------------------------------
+
+
+def latest_disk_space(
+    con: sqlite3.Connection, *, from_ms: int, to_ms: int
+) -> tuple[int, int, int] | None:
+    """Newest ``(ts_ms, used, total)`` disk-space reading in the range, skipping gaps and NULLs."""
+    row = con.execute(
+        "SELECT ts_ms, disk_space_used_bytes, disk_space_total_bytes FROM samples "
+        "WHERE ts_ms BETWEEN ? AND ? AND is_gap = 0 AND disk_space_used_bytes IS NOT NULL "
+        "AND disk_space_total_bytes > 0 ORDER BY ts_ms DESC LIMIT 1",
+        (from_ms, to_ms),
+    ).fetchone()
+    return None if row is None else (int(row[0]), int(row[1]), int(row[2]))
+
+
+def disk_space_fit_sums(
+    con: sqlite3.Connection, *, from_ms: int, to_ms: int, total_bytes: int,
+    origin_ms: int, origin_bytes: int,
+) -> dict[str, float | int | None]:
+    """Least-squares sums for used bytes over time, in one aggregate query.
+
+    ``x`` is days since ``origin_ms`` and ``y`` is bytes minus ``origin_bytes``: both stay small,
+    so the float sums keep their precision even over a 7-day window. Only rows of the same
+    volume size count, so a changed disk-space path never bends the line.
+    """
+    row = con.execute(
+        """
+        SELECT COUNT(*), MIN(ts_ms), MAX(ts_ms),
+               SUM(x), SUM(y), SUM(x * x), SUM(x * y)
+          FROM (SELECT ts_ms,
+                       (ts_ms - :origin) / 86400000.0 AS x,
+                       CAST(disk_space_used_bytes - :y0 AS REAL) AS y
+                  FROM samples
+                 WHERE ts_ms BETWEEN :from_ms AND :to_ms
+                   AND is_gap = 0
+                   AND disk_space_used_bytes IS NOT NULL
+                   AND disk_space_total_bytes = :total)
+        """,
+        {"origin": origin_ms, "y0": origin_bytes, "from_ms": from_ms, "to_ms": to_ms,
+         "total": total_bytes},
+    ).fetchone()
+    count, first, last, sx, sy, sxx, sxy = row
+    return {"n": int(count), "first_ms": first, "last_ms": last, "sx": sx, "sy": sy,
+            "sxx": sxx, "sxy": sxy}
+
+
+def run_facts_before(con: sqlite3.Connection, to_ms: int) -> dict[str, Any] | None:
+    """Host facts of the newest collector run that started by ``to_ms`` (report header)."""
+    row = con.execute(
+        "SELECT host, platform, python_version, psutil_version, app_version, sample_interval_ms "
+        "FROM collector_runs WHERE started_at_ms <= ? ORDER BY started_at_ms DESC LIMIT 1",
+        (to_ms,),
+    ).fetchone()
+    if row is None:
+        return None
+    keys = ("host", "platform", "python_version", "psutil_version", "app_version",
+            "sample_interval_ms")
+    return dict(zip(keys, row, strict=True))
 
 
 # --------------------------------------------------------------------------------------

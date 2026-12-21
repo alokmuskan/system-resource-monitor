@@ -54,6 +54,7 @@
     alertData: null,
     alertDeliveries: null,
     alertsLoadedAt: 0,
+    forecastAt: 0,
     alertsBusy: false,
     alertLoadFailed: false,
     alertHistoryFailed: false,
@@ -1510,6 +1511,71 @@
       `${body.interfaces.length} adapters · every ${body.interval_ms / 1000} s · live only, not stored`;
   }
 
+  // ---------------------------------------------------------------- capacity forecast (v2 Phase 6)
+  const FORECAST_REFRESH_MS = 60000;
+
+  function fmtDays(days) {
+    if (days < 1) return `${Math.max(1, Math.round(days * 24))} h`;
+    if (days < 60) return `${days.toFixed(1)} days`;
+    return `${(days / 30.44).toFixed(1)} months`;
+  }
+
+  function renderForecast(r) {
+    const used = $("#forecast-used");
+    const detail = $("#forecast-used-detail");
+    const stateEl = $("#forecast-state");
+    const list = $("#forecast-list");
+    if (!r || !r.ok || !r.body) {
+      used.textContent = "\u2013";
+      detail.textContent = "";
+      stateEl.textContent = "unavailable: the server did not answer";
+      list.hidden = true;
+      return;
+    }
+    const f = r.body;
+    const c = f.current;
+    used.textContent = c ? fmtPct(c.used_percent) : "\u2013";
+    detail.textContent = c ? `${fmtBytes(c.used_bytes)} of ${fmtBytes(c.total_bytes)}` : "no disk-space readings";
+    const label = { rising: "Rising.", not_rising: "Not rising.", insufficient_data: "Not enough data." }[f.state] || f.state;
+    const strong = document.createElement("strong");
+    strong.textContent = label;
+    stateEl.replaceChildren(strong, document.createTextNode(` ${f.message}`));
+
+    const rows = [];
+    const add = (term, text) => {
+      const dt = document.createElement("dt");
+      dt.textContent = term;
+      const dd = document.createElement("dd");
+      dd.textContent = text;
+      rows.push(dt, dd);
+    };
+    if (f.trend_bytes_per_day != null && f.state !== "insufficient_data") {
+      const t = f.trend_bytes_per_day;
+      add("Trend", `${t < 0 ? "\u2212" : "+"}${fmtBytes(Math.abs(t))} per day`);
+    }
+    // ETAs only for a rising trend with enough data; never from a flat/falling or sparse series.
+    if (f.state === "rising") {
+      for (const target of f.targets) {
+        const text = target.state === "estimated"
+          ? `${new Date(target.eta_ms).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })} (in ${fmtDays(target.days)})`
+          : target.message;
+        add(`Reaches ${target.percent} %`, text);
+      }
+    }
+    const span = f.span_hours == null ? "" : f.span_hours < 1 ? ` over ${Math.round(f.span_hours * 60)} min` : ` over ${f.span_hours.toFixed(1)} h`;
+    add("Data used", `${f.samples} samples${span}`);
+    list.replaceChildren(...rows);
+    list.hidden = false;
+    $("#forecast-meta").textContent = `last ${f.window === "7d" ? "7 days" : f.window} · monitored volume`;
+    $("#forecast-method").textContent = f.method;
+  }
+
+  async function loadForecast() {
+    state.forecastAt = Date.now();
+    const r = await getJSON("forecast", "/forecast?window=7d");
+    if (!r.skipped) renderForecast(r);
+  }
+
   // ---------------------------------------------------------------- downloads (OE-02)
   function updateDownloads(from, to) {
     const base = `${API}/export?from=${from}&to=${to}`;
@@ -1517,6 +1583,7 @@
     $("#dl-wide").href = `${base}&format=csv&layout=wide`;
     $("#dl-events").href = `${base}&format=csv&dataset=events`;
     $("#dl-json").href = `${base}&format=json`;
+    $("#dl-report").href = `${API}/report?from=${from}&to=${to}`;
   }
 
   // ---------------------------------------------------------------- status and live indicator
@@ -1631,6 +1698,7 @@
     if (!processes || !processes.skipped) renderProcesses(processes);
     if (!volumes || !volumes.skipped) renderVolumes(volumes);
     if (!interfaces || !interfaces.skipped) renderAdapters(interfaces);
+    if (!state.forecastAt || Date.now() - state.forecastAt > FORECAST_REFRESH_MS) loadForecast();
     updateDownloads(from, to);
     renderStatus(false);
     if (state.auth && state.auth.mode !== "demo" && state.auth.mode !== "locked"
