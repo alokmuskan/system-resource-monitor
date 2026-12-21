@@ -27,7 +27,7 @@ local application.
 | Shell | Git Bash on Windows (documented), POSIX shell on Linux/macOS |
 | Disk | ~50 MB for the virtualenv and dependencies; plus the database (~17 MB at 7 days at the default 5 s interval, ≈85 MB at 1 s — NFR-06) |
 | Elevation | **None** — no administrator/root rights needed for any required metric (NFR-09) |
-| Network | Only during installation. **Runtime needs no internet access** (NFR-10) |
+| Network | Only during installation. **Runtime needs no internet access by default** (NFR-10). Outbound HTTP/SMTP happens only when alert delivery is enabled (V2-D06) |
 | Browser | Chrome/Edge 120+ or Firefox 120+ for the dashboard |
 
 Nothing else is required: no database server, no Node.js, no build tools, no system services.
@@ -151,6 +151,26 @@ disk_write = 5242880
 net_sent = 2097152             # bytes/s (2 MiB/s)
 net_recv = 2097152
 
+[alerts]
+enabled = false              # v2 Phase 2: off by default; no transport and no outbound call
+cooldown_minutes = 15        # per rule, metric and channel for repeated open alerts
+min_severity = "warning"     # "warning" or "critical"
+notify_on_close = false      # optional close message
+
+[alerts.webhook]
+enabled = false              # URL comes from RESMON_ALERT_WEBHOOK_URL only (secret)
+kind = "generic"             # "generic", "slack" or "discord"
+timeout_s = 5.0              # HTTP timeout in seconds
+
+[alerts.email]
+enabled = false              # password comes from RESMON_SMTP_PASSWORD only (secret)
+host = ""                    # e.g. "smtp.example.com"
+port = 587
+username = ""
+from = ""                    # sender address
+to = []                      # list of recipient addresses
+use_tls = true               # STARTTLS (port 465 uses implicit TLS)
+
 [logging]
 path = "logs/resmon.log"      # P-30
 level = "INFO"
@@ -167,9 +187,12 @@ level = "INFO"
 | `RESMON_LOG_LEVEL` | `logging.level` | `DEBUG` while diagnosing a platform issue |
 | `RESMON_AUTH_PASSWORD` | (environment-only secret) | Enable owner login. Minimum 8 characters. Unset = auth off |
 | `RESMON_SESSION_SECRET` | (environment-only secret) | Sign sessions. Minimum 32 characters when auth is on; unset = random per process |
+| `RESMON_ALERT_WEBHOOK_URL` | (environment-only secret) | Webhook URL for `[alerts.webhook]`. The whole URL is secret because it can contain a token |
+| `RESMON_SMTP_PASSWORD` | (environment-only secret) | SMTP password for `[alerts.email]` when `username` is set |
 
-`RESMON_AUTH_PASSWORD` and `RESMON_SESSION_SECRET` are secrets and stay out of `config.toml`. All other settings
-belong in the file, where they are documented and visible.
+`RESMON_AUTH_PASSWORD`, `RESMON_SESSION_SECRET`, `RESMON_ALERT_WEBHOOK_URL`, and `RESMON_SMTP_PASSWORD` are
+secrets and stay out of `config.toml`. All other settings belong in the file, where they are documented and
+visible.
 
 #### Owner login and public sample demo
 
@@ -191,6 +214,52 @@ python -m resmon run --host 0.0.0.0 --port 8000
 - `/api/v1/health` always returns 200 for Render health checks, but a logged-out response with auth on contains only
   `status` and `app_version`.
 
+#### Alert delivery (webhook and email, v2 Phase 2)
+
+Alert delivery is off by default. No transport is created and no outbound call happens while `[alerts] enabled =
+false`. To enable it, edit `config.toml` and set the secret environment variables:
+
+```bash
+export RESMON_ALERT_WEBHOOK_URL="https://your-webhook.example/secret-token"
+export RESMON_SMTP_PASSWORD="your-smtp-app-password"
+```
+
+Enable one or both channels in `config.toml`:
+
+```toml
+[alerts]
+enabled = true
+
+[alerts.webhook]
+enabled = true
+kind = "generic"
+
+[alerts.email]
+enabled = true
+host = "smtp.example.com"
+port = 587
+username = "alerts@example.com"
+from = "alerts@example.com"
+to = ["owner@example.com"]
+use_tls = true
+```
+
+- **Generic webhook:** set `kind = "generic"` and point `RESMON_ALERT_WEBHOOK_URL` at an HTTPS endpoint that
+  accepts a JSON `POST` and returns a 2xx response within `timeout_s` (5 s default).
+- **Slack:** create an incoming webhook in the Slack app settings, copy the URL into
+  `RESMON_ALERT_WEBHOOK_URL`, and set `kind = "slack"`. The body is `{"text": "..."}`.
+- **Discord:** in the channel settings, open **Integrations → Webhooks**, create a webhook, copy its URL into
+  `RESMON_ALERT_WEBHOOK_URL`, and set `kind = "discord"`. The body is `{"content": "..."}`.
+- **SMTP email:** set `host`, `port`, `username`, `from`, `to`, and `use_tls`. Port 587 uses STARTTLS when
+  `use_tls = true`; port 465 uses implicit TLS. Put the password in `RESMON_SMTP_PASSWORD` only. For Gmail, use
+  `smtp.gmail.com`, port 587, and an app password; for a local test server, use `host = "127.0.0.1"` and
+  `use_tls = false`.
+
+With auth on, `/api/v1/alerts` and `/api/v1/alerts/*` are owner-only (guests get `401 unauthorized`, including
+GET) and writes need `X-Resmon-CSRF`. Use the **Alert delivery** panel to send a test message, mute for 1 hour, or
+clear the mute. Event alerts require `run` or `collect` mode; `serve` has no dispatcher. The full webhook URL and
+SMTP password never appear in the UI, API, logs, or error text.
+
 ### 3.4 Validation
 
 Invalid configuration fails **at startup**, before any collection:
@@ -199,6 +268,11 @@ Invalid configuration fails **at startup**, before any collection:
 |---|---|
 | `interval_ms < 500` or `> 10000` | Exit 2 with "collector.interval_ms must be between 500 and 10000, got 100" |
 | `public_demo` not `off` or `sample` | Exit 2 with "api.public_demo must be 'off' or 'sample'" |
+| `alerts.cooldown_minutes < 0` | Exit 2 with "alerts.cooldown_minutes must be 0 or more" |
+| `alerts.min_severity` not `warning` or `critical` | Exit 2 with "alerts.min_severity must be 'warning' or 'critical'" |
+| `alerts.webhook.kind` not `generic`, `slack`, or `discord` | Exit 2 with the allowed values |
+| `alerts.webhook.timeout_s <= 0` | Exit 2 with "alerts.webhook.timeout_s must be greater than 0" |
+| `alerts.email.port` outside 1–65535, or an empty `to` entry | Exit 2 with the invalid value or "alerts.email.to entries must not be empty" |
 | Unknown key | Warning listing the key; startup continues (typos in optional keys should not block a demo, but must not pass silently) |
 | Unwritable `storage.path` directory | Exit 2 with the path and the OS error |
 | `port` in use | Exit 1 with "port 8000 already in use (try RESMON_PORT=8001)" |
@@ -379,10 +453,10 @@ supervisor around a process that already manages its collector thread.
 | Authentication | Optional single-owner login (v2 Phase 1). Auth is off unless `RESMON_AUTH_PASSWORD` is set. Without it, the API is read-only and exposes host telemetry to anyone who can reach it |
 | Public demo mode | `api.public_demo = "sample"` (or `RESMON_PUBLIC_DEMO=sample`) requires auth to be on and serves a temporary fictional sample database to guests. Real host data, paths, and process names are not returned to guests |
 | Changing the bind | `RESMON_HOST=0.0.0.0` with auth off is **unsafe on any shared or public network**: it publishes machine telemetry and system metadata. Use owner login (and preferably the sample demo for guests) or an SSH tunnel (`ssh -L 8000:127.0.0.1:8000 host`) |
-| Secrets | Optional `RESMON_AUTH_PASSWORD` and `RESMON_SESSION_SECRET` (environment-only). Passwords are hashed in memory with PBKDF2; sessions use signed `HttpOnly` cookies; secrets never appear in logs or API responses |
+| Secrets | Optional `RESMON_AUTH_PASSWORD`, `RESMON_SESSION_SECRET`, `RESMON_ALERT_WEBHOOK_URL`, and `RESMON_SMTP_PASSWORD` (environment-only). Passwords are hashed in memory with PBKDF2; sessions use signed `HttpOnly` cookies. The whole webhook URL and the SMTP password never appear in logs, API responses, UI, or error text |
 | Files served | Only `resmon/api/static/`; no path from a request is resolved to a filesystem path |
 | SQL | Parameterised only; no string-built queries |
-| Outbound traffic | None at runtime (NFR-10); the overview, dashboard and static `/docs` pages load no external assets. The single exception is `/api/docs`, whose Swagger UI assets come from a CDN — it is separate from the static documentation page. Set `api.docs_enabled = false` for a strictly offline session, or use `/openapi.json` instead (`API_SPECIFICATION.md` §1) |
+| Outbound traffic | None at runtime by default (NFR-10, V2-D06); the overview, dashboard and static `/docs` pages load no external assets. When alert delivery is enabled, the dispatcher and the test endpoint send only to the configured webhook or SMTP host with timeouts. `/api/docs` loads Swagger UI assets from a CDN — it is separate from the static documentation page; set `api.docs_enabled = false` for a strictly offline session, or use `/openapi.json` instead (`API_SPECIFICATION.md` §1) |
 | Privileges | None required; the tool never modifies system settings (RC-12) |
 | Process data | Opt-in (OE-01): `--processes` or `api.expose_processes = true`. Only process **name, PID, CPU and RSS** are collected; command lines, usernames and paths are never read, so the exposure is what Task Manager shows any local user. Public demo guests get fictional `demo-*` process rows only |
 | CSRF and login limits | State-changing requests from an owner session require `X-Resmon-CSRF`; login allows 10 failed attempts per client per minute, then `429` with `Retry-After`. Sessions expire after 7 days |

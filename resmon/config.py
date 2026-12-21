@@ -31,6 +31,8 @@ ENV_OVERRIDES: dict[str, tuple[str, ...]] = {
 }
 
 LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+ALERT_SEVERITIES = ("warning", "critical")
+ALERT_WEBHOOK_KINDS = ("generic", "slack", "discord")
 
 
 class ConfigError(Exception):
@@ -131,6 +133,34 @@ class AnomalyConfig:
 
 
 @dataclass(frozen=True)
+class AlertWebhookConfig:
+    enabled: bool = False
+    kind: str = "generic"  # generic | slack | discord
+    timeout_s: float = 5.0
+
+
+@dataclass(frozen=True)
+class AlertEmailConfig:
+    enabled: bool = False
+    host: str = ""
+    port: int = 587
+    username: str = ""
+    mail_from: str = ""  # TOML key is "from"
+    to: list[str] = field(default_factory=list)
+    use_tls: bool = True
+
+
+@dataclass(frozen=True)
+class AlertsConfig:
+    enabled: bool = False  # outbound delivery is off by default (V2-D06)
+    cooldown_minutes: int = 15
+    min_severity: str = "warning"  # warning | critical
+    notify_on_close: bool = False
+    webhook: AlertWebhookConfig = field(default_factory=AlertWebhookConfig)
+    email: AlertEmailConfig = field(default_factory=AlertEmailConfig)
+
+
+@dataclass(frozen=True)
 class LoggingConfig:
     path: str = "logs/resmon.log"  # P-30
     level: str = "INFO"
@@ -142,6 +172,7 @@ class Config:
     storage: StorageConfig = field(default_factory=StorageConfig)
     api: ApiConfig = field(default_factory=ApiConfig)
     anomaly: AnomalyConfig = field(default_factory=AnomalyConfig)
+    alerts: AlertsConfig = field(default_factory=AlertsConfig)
     logging: LoggingConfig = field(default_factory=LoggingConfig)
 
     @property
@@ -205,6 +236,10 @@ def _coerce(current: Any, value: Any, dotted: str, *, from_text: bool = False) -
         if isinstance(value, str):
             return value
         raise ConfigError(f"{dotted} must be text, got {value!r}")
+    if isinstance(current, list):
+        if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+            raise ConfigError(f"{dotted} must be a list of text values, got {value!r}")
+        return list(value)
     raise ConfigError(f"{dotted}: unsupported parameter type {type(current).__name__}")
 
 
@@ -225,6 +260,19 @@ def _merge(section: Any, data: dict[str, Any], prefix: str, unknown: list[str]) 
         else:
             kwargs[key] = _coerce(current, value, dotted)
     return replace(section, **kwargs) if kwargs else section
+
+
+def _normalize_aliases(data: dict[str, Any]) -> dict[str, Any]:
+    """Map TOML keys that are Python keywords (``alerts.email.from``)."""
+    alerts = data.get("alerts")
+    if not isinstance(alerts, dict):
+        return data
+    email = alerts.get("email")
+    if not isinstance(email, dict) or "from" not in email:
+        return data
+    email = dict(email)
+    email["mail_from"] = email.pop("from")
+    return {**data, "alerts": {**alerts, "email": email}}
 
 
 def _get_path(config: Config, keys: tuple[str, ...]) -> Any:
@@ -285,6 +333,30 @@ def validate(config: Config) -> None:
         raise ConfigError(f"anomaly.trigger_samples must be at least 1, got {config.anomaly.trigger_samples}")
     if config.anomaly.clear_samples < 1:
         raise ConfigError(f"anomaly.clear_samples must be at least 1, got {config.anomaly.clear_samples}")
+    if config.alerts.cooldown_minutes < 0:
+        raise ConfigError(
+            f"alerts.cooldown_minutes must be 0 or more, got {config.alerts.cooldown_minutes}"
+        )
+    if config.alerts.min_severity not in ALERT_SEVERITIES:
+        raise ConfigError(
+            "alerts.min_severity must be 'warning' or 'critical', got "
+            f"{config.alerts.min_severity!r}"
+        )
+    if config.alerts.webhook.kind not in ALERT_WEBHOOK_KINDS:
+        raise ConfigError(
+            f"alerts.webhook.kind must be one of {', '.join(ALERT_WEBHOOK_KINDS)}, "
+            f"got {config.alerts.webhook.kind!r}"
+        )
+    if config.alerts.webhook.timeout_s <= 0:
+        raise ConfigError(
+            "alerts.webhook.timeout_s must be greater than 0, "
+            f"got {config.alerts.webhook.timeout_s}"
+        )
+    email = config.alerts.email
+    if not 1 <= email.port <= 65535:
+        raise ConfigError(f"alerts.email.port must be between 1 and 65535, got {email.port}")
+    if any(not address.strip() for address in email.to):
+        raise ConfigError("alerts.email.to entries must not be empty")
 
 
 def fields_of_retention(config: Config) -> list[tuple[str, int]]:
@@ -325,7 +397,7 @@ def load_config(
     if path.exists():
         data = _read_toml(path)
         if data:
-            config = _merge(config, data, "", warnings)
+            config = _merge(config, _normalize_aliases(data), "", warnings)
 
     env = os.environ if environ is None else environ
     for name, keys in ENV_OVERRIDES.items():
@@ -338,6 +410,8 @@ def load_config(
     for dotted, value in (cli_overrides or {}).items():
         if value is None:
             continue
+        if dotted == "alerts.email.from":
+            dotted = "alerts.email.mail_from"
         keys = tuple(dotted.split("."))
         current = _get_path(config, keys)
         config = _set_path(config, keys, _coerce(current, value, dotted))

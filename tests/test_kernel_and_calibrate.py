@@ -103,7 +103,7 @@ def test_v2_database_gains_v3_columns(tmp_path) -> None:
     con.commit()
     con.close()
     con = connect(path)
-    assert con.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 3
+    assert con.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 4
     assert quick_check(con) == []
     old = repository.latest_sample(con)
     assert old["cpu_percent"] == 7.0 and old["ctx_switches_ps"] is None  # old rows stay NULL

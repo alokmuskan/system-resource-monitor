@@ -35,10 +35,10 @@ load can take 30–60 seconds, and its SQLite history resets when Render restart
 `collector/`, `storage/`, `anomaly/`); `ruff check .` is clean. Not implemented in v1.0: OE-04 per-interface
 network, OE-06 pause/resume, OE-07 adaptive sampling, OE-08/09 (out of scope for v1.0).
 
-**v2 progress:** Phase 1 (owner login and public sample demo mode) is done. The remaining phases are alert
-delivery, dashboard threshold editor, Prometheus endpoint, per-volume and per-adapter views, capacity forecast and
-HTML reports, `resmon watch`, `resmon init`, container-aware metrics, and multi-host monitoring. See
-[`docs/ROADMAP_V2.md`](docs/ROADMAP_V2.md) for scope, order, and acceptance tests.
+**v2 progress:** Phase 1 (owner login and public sample demo mode) and Phase 2 (webhook and email alert delivery)
+are done. The remaining phases are dashboard threshold editor, Prometheus endpoint, per-volume and per-adapter views,
+capacity forecast and HTML reports, `resmon watch`, `resmon init`, container-aware metrics, and multi-host
+monitoring. See [`docs/ROADMAP_V2.md`](docs/ROADMAP_V2.md) for scope, order, and acceptance tests.
 
 ### Measured on the development laptop (12 logical CPUs, Windows 11)
 
@@ -90,6 +90,41 @@ python -m resmon run
 Visitors then see a read-only **Demo mode — sample data** banner at `/dashboard`. Sign in at `/login` to see real
 host data; use **Sign out** in the dashboard toolbar to return to demo mode. The demo never exposes real host
 names, paths, process names, or database rows.
+
+### Alert delivery outside the browser
+
+Alert delivery is off by default. Enable it in `config.toml` and keep the secrets in environment variables:
+
+```bash
+export RESMON_ALERT_WEBHOOK_URL="https://your-webhook.example/secret-token"
+export RESMON_SMTP_PASSWORD="your-smtp-app-password"
+```
+
+```toml
+[alerts]
+enabled = true
+
+[alerts.webhook]
+enabled = true
+kind = "generic"      # "generic", "slack", or "discord"
+
+[alerts.email]
+enabled = true
+host = "smtp.example.com"
+port = 587
+username = "alerts@example.com"
+from = "alerts@example.com"
+to = ["owner@example.com"]
+use_tls = true
+```
+
+When an episode opens, escalates to `critical`, or closes (only when `notify_on_close = true`), resmon records a
+delivery and a separate dispatcher thread sends it in `run` and `collect` modes. Failed sends retry with backoff.
+Muted and cooldown-suppressed messages stay visible in delivery history. The dashboard **Alert delivery** panel
+shows channel status and delivery history, and has **Send test**, **Mute for 1 hour**, and **Clear mute** controls.
+In auth mode these controls need owner login; demo guests see no alert settings or history. `serve` mode has no
+dispatcher, so it can test channels and show history but creates no event alerts. See [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)
+for Slack, Discord, and SMTP examples.
 
 **Live demo:** [https://resmon-ztd2.onrender.com/](https://resmon-ztd2.onrender.com/) — overview page, dashboard, docs and API on the hosted server.
 

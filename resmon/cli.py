@@ -23,6 +23,7 @@ from datetime import datetime
 from pathlib import Path
 
 from resmon import __version__
+from resmon.alerts import AlertDispatcher, AlertService
 from resmon.api.schemas import sample_payload
 from resmon.collector.metrics import PsutilSource, Reading, SystemClock
 from resmon.collector.processes import ProcessMonitor
@@ -196,9 +197,10 @@ def _start_processes(config: Config, write_err: Callable[[str], None]) -> Proces
 
 def _start_collector(config: Config, *, source: object | None, clock: object | None,
                      write_err: Callable[[str], None], max_ticks: int | None = None,
-                     processes: ProcessMonitor | None = None) -> SamplingLoop | int:
+                     processes: ProcessMonitor | None = None,
+                     alerts: AlertService | None = None) -> SamplingLoop | int:
     loop = SamplingLoop(config, source=source, clock=clock, max_ticks=max_ticks,  # type: ignore[arg-type]
-                        processes=processes)
+                        processes=processes, alerts=alerts)
     loop.start()
     loop.ready.wait(timeout=30)
     if loop.error is not None:
@@ -221,7 +223,8 @@ def _stop_collector(loop: SamplingLoop, write_err: Callable[[str], None]) -> int
 
 
 def _serve(config: Config, collector: CollectorStatus | None,
-           write_err: Callable[[str], None], processes: ProcessMonitor | None = None) -> int:
+           write_err: Callable[[str], None], processes: ProcessMonitor | None = None,
+           alerts: AlertService | None = None) -> int:
     """Run Uvicorn in the main thread; it owns SIGINT/SIGTERM and returns on Ctrl+C."""
     import uvicorn
 
@@ -229,7 +232,7 @@ def _serve(config: Config, collector: CollectorStatus | None,
     from resmon.api.auth import AuthConfigError
 
     try:
-        app = create_app(config, collector=collector, processes=processes)
+        app = create_app(config, collector=collector, processes=processes, alerts=alerts)
     except AuthConfigError as exc:
         write_err(f"error: {exc}")
         return exc.exit_code
@@ -251,17 +254,24 @@ def _serve(config: Config, collector: CollectorStatus | None,
 def cmd_run(args: argparse.Namespace, config: Config, *, write_err: Callable[[str], None],
             clock: object | None = None, source: object | None = None) -> int:
     """Collector thread + dashboard server in one process (DEPLOYMENT.md §4.1)."""
+    alerts = AlertService(config)
+    dispatcher = AlertDispatcher(alerts) if config.alerts.enabled else None
     processes = _start_processes(config, write_err)
     loop = _start_collector(config, source=source, clock=clock, write_err=write_err,
-                            processes=processes)
+                            processes=processes, alerts=alerts)
     if isinstance(loop, int):
         if processes is not None:
             processes.stop()
         return loop
+    if dispatcher is not None:
+        dispatcher.start()
     try:
-        server_rc = _serve(config, loop.status, write_err, processes)
+        server_rc = _serve(config, loop.status, write_err, processes, alerts=alerts)
     finally:
         collector_rc = _stop_collector(loop, write_err)
+        if dispatcher is not None:
+            dispatcher.stop()
+            dispatcher.join(timeout=10)
         if processes is not None:
             processes.stop()
     return server_rc or collector_rc
@@ -270,12 +280,19 @@ def cmd_run(args: argparse.Namespace, config: Config, *, write_err: Callable[[st
 def cmd_collect(args: argparse.Namespace, config: Config, *, write_err: Callable[[str], None],
                 clock: object | None = None, source: object | None = None) -> int:
     """Collector only, no HTTP (DEPLOYMENT.md §4.2). Stops on Ctrl+C or after --count samples."""
+    alerts = AlertService(config)
+    dispatcher = AlertDispatcher(alerts) if config.alerts.enabled else None
     processes = _start_processes(config, write_err)
     loop = _start_collector(config, source=source, clock=clock, write_err=write_err,
-                            max_ticks=getattr(args, "count", None), processes=processes)
+                            max_ticks=getattr(args, "count", None), processes=processes,
+                            alerts=alerts)
+    if isinstance(loop, int):
+        if processes is not None:
+            processes.stop()
+        return loop
+    if dispatcher is not None:
+        dispatcher.start()
     try:
-        if isinstance(loop, int):
-            return loop
         write_err("press Ctrl+C to stop")
         try:
             while loop.is_alive():
@@ -284,6 +301,9 @@ def cmd_collect(args: argparse.Namespace, config: Config, *, write_err: Callable
             write_err("stopping...")
         return _stop_collector(loop, write_err)
     finally:
+        if dispatcher is not None:
+            dispatcher.stop()
+            dispatcher.join(timeout=10)
         if processes is not None:
             processes.stop()
 

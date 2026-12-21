@@ -51,6 +51,13 @@
     heat: null,
     auth: null,
     csrfToken: "",
+    alertData: null,
+    alertDeliveries: null,
+    alertsLoadedAt: 0,
+    alertsBusy: false,
+    alertLoadFailed: false,
+    alertHistoryFailed: false,
+    alertsSeq: 0,
   };
 
   // ---------------------------------------------------------------- formatting (only place /1024)
@@ -644,6 +651,7 @@
         : "Sign in as owner to see real host data";
     }
     renderNotifyButton();
+    renderAlerts();
   }
 
   async function loadAuth() {
@@ -656,6 +664,278 @@
       state.csrfToken = body.csrf_token || "";
     } catch (_) { /* keep open/local behavior */ }
     renderAuth();
+  }
+
+  // ---------------------------------------------------------------- alert delivery management
+  function setAlertAction(text, isError = false) {
+    const el = $("#alerts-action");
+    if (!el) return;
+    if (!text) {
+      el.hidden = true;
+      el.textContent = "";
+      el.classList.remove("error");
+      return;
+    }
+    el.textContent = text;
+    el.classList.toggle("error", Boolean(isError));
+    el.hidden = false;
+  }
+
+  async function alertRequest(method, path, body) {
+    const headers = {};
+    if (state.csrfToken) headers["X-Resmon-CSRF"] = state.csrfToken;
+    const options = { method, credentials: "same-origin", cache: "no-store", headers };
+    if (body !== undefined) {
+      headers["Content-Type"] = "application/json";
+      options.body = JSON.stringify(body);
+    }
+    try {
+      const res = await fetch(API + path, options);
+      const payload = await res.json().catch(() => null);
+      return { ok: res.ok, status: res.status, body: payload };
+    } catch (_) {
+      return { ok: false, status: 0, body: null };
+    }
+  }
+
+  function alertErrorText(r, fallback) {
+    if (r && r.body && r.body.error && r.body.error.message) return r.body.error.message;
+    if (r && r.status === 429) return "too many test messages; wait a minute";
+    return fallback;
+  }
+
+  function channelDetails(ch) {
+    if (ch.status === "disabled") return "channel is disabled";
+    if (ch.name === "webhook") {
+      if (ch.status === "ready") return `${ch.kind} · ${ch.timeout_s} s timeout`;
+      return ch.reason || "webhook is not configured";
+    }
+    if (ch.status === "ready") {
+      const to = Array.isArray(ch.to) && ch.to.length ? ch.to.join(", ") : "no recipients";
+      return `${ch.host}:${ch.port} · from ${ch.from || "unset"} · to ${to}`;
+    }
+    return ch.reason || "email is not configured";
+  }
+
+  function renderAlertChannels(data) {
+    const tbody = $("#alert-channels-table tbody");
+    if (!tbody) return;
+    const rows = (data.channels || []).map((ch) => {
+      const tr = document.createElement("tr");
+      const name = document.createElement("td");
+      name.textContent = ch.name;
+      const status = document.createElement("td");
+      const badge = document.createElement("span");
+      badge.className = `alert-status ${ch.status}`;
+      badge.textContent = ch.status === "not_configured" ? "not configured" : ch.status;
+      status.appendChild(badge);
+      const details = document.createElement("td");
+      details.textContent = channelDetails(ch);
+      const test = document.createElement("td");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "alert-action";
+      button.textContent = "Send test";
+      const ready = data.enabled && ch.status === "ready";
+      button.disabled = state.alertsBusy || !ready;
+      button.title = ready ? `Send a test ${ch.name} message` : (ch.reason || "channel is not ready");
+      button.addEventListener("click", () => sendAlertTest(ch.name));
+      test.appendChild(button);
+      tr.append(name, status, details, test);
+      return tr;
+    });
+    tbody.replaceChildren(...rows);
+  }
+
+  function deliveryDetail(d) {
+    const parts = [];
+    if (d.reason) parts.push(d.reason);
+    if (d.last_error) parts.push(d.last_error);
+    if (d.attempts) parts.push(`attempt ${d.attempts}`);
+    if (d.next_retry_at_ms) parts.push(`retry ${new Date(d.next_retry_at_ms).toLocaleTimeString()}`);
+    return parts.join(" · ") || "—";
+  }
+
+  function renderAlertHistory() {
+    const tbody = $("#alert-history-table tbody");
+    const empty = $("#alerts-history-empty");
+    const table = $("#alert-history-table");
+    const count = $("#alerts-history-count");
+    if (!tbody || !empty || !table) return;
+    if (state.alertHistoryFailed) {
+      table.hidden = true;
+      empty.textContent = "Could not load delivery history.";
+      empty.hidden = false;
+      if (count) count.textContent = "unavailable";
+      return;
+    }
+    const rows = state.alertDeliveries;
+    if (!rows) {
+      table.hidden = true;
+      empty.textContent = "loading…";
+      empty.hidden = false;
+      if (count) count.textContent = "";
+      return;
+    }
+    if (count) count.textContent = `${rows.length} shown`;
+    if (!rows.length) {
+      table.hidden = true;
+      empty.textContent = "No alert deliveries yet.";
+      empty.hidden = false;
+      tbody.replaceChildren();
+      return;
+    }
+    empty.hidden = true;
+    table.hidden = false;
+    tbody.replaceChildren(...rows.map((d) => {
+      const tr = document.createElement("tr");
+      const cells = [
+        [new Date(d.created_at_ms).toLocaleString(), ""],
+        [d.channel, ""],
+        [d.trigger, ""],
+        [d.reason ? `${d.status} (${d.reason})` : d.status, ""],
+        [d.event_id == null ? "test" : `#${d.event_id}`, ""],
+        [deliveryDetail(d), "alert-detail-cell"],
+      ];
+      cells.forEach(([text, cls]) => {
+        const td = document.createElement("td");
+        td.textContent = text;
+        if (cls) td.className = cls;
+        tr.appendChild(td);
+      });
+      return tr;
+    }));
+  }
+
+  function renderAlerts() {
+    const meta = $("#alerts-meta");
+    const demoNote = $("#alerts-demo-note");
+    const content = $("#alerts-content");
+    if (!meta || !demoNote || !content) return;
+    const mode = state.auth ? state.auth.mode : "open";
+    const demo = mode === "demo";
+    demoNote.hidden = !demo;
+    content.hidden = demo;
+    if (demo) {
+      meta.textContent = "owner only";
+      return;
+    }
+    const data = state.alertData;
+    const loadError = $("#alerts-load-error");
+    if (loadError) loadError.hidden = !state.alertLoadFailed;
+    const disabledNote = $("#alerts-disabled");
+    if (!data) {
+      meta.textContent = state.alertLoadFailed ? "unavailable" : "loading…";
+      if (disabledNote) disabledNote.hidden = true;
+      const muteText = $("#alerts-mute-text");
+      if (muteText) muteText.textContent = state.alertLoadFailed ? "Mute state unavailable" : "Not muted";
+      const muteBtn = $("#alert-mute-btn");
+      if (muteBtn) muteBtn.disabled = true;
+      const clearBtn = $("#alert-unmute-btn");
+      if (clearBtn) { clearBtn.hidden = true; clearBtn.disabled = true; }
+      const tbody = $("#alert-channels-table tbody");
+      if (tbody) tbody.replaceChildren();
+      renderAlertHistory();
+      return;
+    }
+    if (disabledNote) disabledNote.hidden = data.enabled;
+    const mute = data.mute || { muted: false, muted_until_ms: null };
+    const muteText = $("#alerts-mute-text");
+    if (muteText) {
+      muteText.textContent = mute.muted
+        ? `Muted until ${new Date(mute.muted_until_ms).toLocaleString()}`
+        : "Not muted";
+    }
+    const muteBtn = $("#alert-mute-btn");
+    if (muteBtn) muteBtn.disabled = state.alertsBusy || !data.enabled;
+    const clearBtn = $("#alert-unmute-btn");
+    if (clearBtn) {
+      clearBtn.hidden = !mute.muted;
+      clearBtn.disabled = state.alertsBusy;
+    }
+    meta.textContent = data.enabled
+      ? `delivery on · ${data.min_severity}+ · cooldown ${data.cooldown_minutes} min`
+      : "delivery off";
+    renderAlertChannels(data);
+    renderAlertHistory();
+  }
+
+  async function fetchAlertJSON(path) {
+    try {
+      const res = await fetch(API + path, { cache: "no-store", credentials: "same-origin" });
+      const body = await res.json().catch(() => null);
+      if (res.status === 401) window.location.assign("/login?next=/dashboard");
+      return { status: res.status, ok: res.ok, body };
+    } catch (_) {
+      return { status: 0, ok: false, body: null };
+    }
+  }
+
+  async function loadAlerts() {
+    const mode = state.auth ? state.auth.mode : "open";
+    if (mode === "demo" || mode === "locked") {
+      renderAlerts();
+      return;
+    }
+    const seq = ++state.alertsSeq;
+    const [settings, history] = await Promise.all([
+      fetchAlertJSON("/alerts"),
+      fetchAlertJSON("/alerts/deliveries?limit=50"),
+    ]);
+    if (seq !== state.alertsSeq) return;
+    if (settings && settings.ok && settings.body) {
+      state.alertData = settings.body;
+      state.alertLoadFailed = false;
+      state.alertsLoadedAt = Date.now();
+    } else {
+      state.alertData = null;
+      state.alertLoadFailed = true;
+    }
+    if (history && history.ok && history.body) {
+      state.alertDeliveries = history.body.deliveries || [];
+      state.alertHistoryFailed = false;
+    } else {
+      state.alertDeliveries = null;
+      state.alertHistoryFailed = true;
+    }
+    renderAlerts();
+  }
+
+  async function sendAlertTest(channel) {
+    if (state.alertsBusy) return;
+    state.alertsBusy = true;
+    setAlertAction(`Sending a test message to ${channel}…`);
+    renderAlerts();
+    const r = await alertRequest("POST", "/alerts/test", { channel });
+    await loadAlerts();
+    state.alertsBusy = false;
+    if (r.ok) setAlertAction(`Test message sent to ${channel}.`);
+    else setAlertAction(`Test failed: ${alertErrorText(r, "could not send test message")}.`, true);
+    renderAlerts();
+  }
+
+  async function muteAlertsForHour() {
+    if (state.alertsBusy) return;
+    state.alertsBusy = true;
+    renderAlerts();
+    const r = await alertRequest("POST", "/alerts/mute", { minutes: 60 });
+    await loadAlerts();
+    state.alertsBusy = false;
+    if (r.ok) setAlertAction("Delivery is muted for 1 hour.");
+    else setAlertAction(`Mute failed: ${alertErrorText(r, "could not set the mute")}.`, true);
+    renderAlerts();
+  }
+
+  async function clearAlertMute() {
+    if (state.alertsBusy) return;
+    state.alertsBusy = true;
+    renderAlerts();
+    const r = await alertRequest("DELETE", "/alerts/mute");
+    await loadAlerts();
+    state.alertsBusy = false;
+    if (r.ok) setAlertAction("Mute cleared.");
+    else setAlertAction(`Clear mute failed: ${alertErrorText(r, "could not clear the mute")}.`, true);
+    renderAlerts();
   }
 
   // ---------------------------------------------------------------- theme
@@ -979,6 +1259,10 @@
     if (!processes || !processes.skipped) renderProcesses(processes);
     updateDownloads(from, to);
     renderStatus(false);
+    if (state.auth && state.auth.mode !== "demo" && state.auth.mode !== "locked"
+        && Date.now() - state.alertsLoadedAt > 5000 && !state.alertsBusy) {
+      loadAlerts();
+    }
     schedule(effectiveRefresh());
   }
 
@@ -1083,6 +1367,8 @@
     localStorage.setItem("resmon.notify", state.notify ? "1" : "0");
     renderNotifyButton();
   });
+  $("#alert-mute-btn").addEventListener("click", muteAlertsForHour);
+  $("#alert-unmute-btn").addEventListener("click", clearAlertMute);
   $("#print-btn").addEventListener("click", () => {
     const s = state.system;
     $("#print-meta").textContent =
@@ -1099,5 +1385,8 @@
   applyTheme();
   renderAuth();
   setPlaceholderAll("loading…");
-  loadAuth().finally(() => loadSystem().finally(tick));
+  loadAuth().finally(() => {
+    loadAlerts();
+    loadSystem().finally(tick);
+  });
 })();

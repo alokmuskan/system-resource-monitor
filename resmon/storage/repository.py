@@ -638,3 +638,200 @@ def table_counts(con: sqlite3.Connection) -> dict[str, Any]:
         "open_events": open_events,
         "runs": runs,
     }
+
+
+# --------------------------------------------------------------------------------------
+# Alert delivery and mute state (v2 Phase 2)
+# --------------------------------------------------------------------------------------
+
+ALERT_CHANNELS: tuple[str, ...] = ("webhook", "email")
+ALERT_TRIGGERS: tuple[str, ...] = ("open", "escalated", "closed", "test")
+ALERT_STATUSES: tuple[str, ...] = ("pending", "sent", "failed", "suppressed")
+ALERT_SUPPRESS_REASONS: tuple[str, ...] = ("muted", "cooldown")
+
+
+def insert_alert_delivery(
+    con: sqlite3.Connection,
+    *,
+    event_id: int | None,
+    trigger: str,
+    channel: str,
+    status: str,
+    created_at_ms: int,
+    attempts: int = 0,
+    last_error: str | None = None,
+    reason: str | None = None,
+    sent_at_ms: int | None = None,
+    next_retry_at_ms: int | None = None,
+) -> int | None:
+    """Insert one delivery row. Returns ``None`` when the unique key already exists."""
+    with con:
+        cur = con.execute(
+            """
+            INSERT OR IGNORE INTO alert_deliveries (
+                event_id, trigger, channel, status, attempts, last_error, reason,
+                created_at_ms, sent_at_ms, next_retry_at_ms
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (event_id, trigger, channel, status, attempts, last_error, reason,
+             created_at_ms, sent_at_ms, next_retry_at_ms),
+        )
+    if cur.rowcount == 0:
+        return None
+    return int(cur.lastrowid)
+
+
+def recent_delivery_in_cooldown(
+    con: sqlite3.Connection, *, channel: str, rule: str, metric: str, since_ms: int
+) -> bool:
+    """True when a non-suppressed delivery exists for this rule/metric/channel since ``since_ms``."""
+    row = con.execute(
+        """
+        SELECT 1
+          FROM alert_deliveries d
+          JOIN anomaly_events e ON e.id = d.event_id
+         WHERE d.channel = ?
+           AND d.status != 'suppressed'
+           AND d.created_at_ms > ?
+           AND e.rule = ?
+           AND e.metric = ?
+         LIMIT 1
+        """,
+        (channel, since_ms, rule, metric),
+    ).fetchone()
+    return row is not None
+
+
+def due_alert_deliveries(
+    con: sqlite3.Connection, *, now_ms: int, limit: int = 20
+) -> list[dict[str, Any]]:
+    """Pending delivery rows whose retry time has arrived, oldest first."""
+    rows = con.execute(
+        f"""
+        SELECT {_DELIVERY_COLUMNS}
+          FROM alert_deliveries d
+          LEFT JOIN anomaly_events e ON e.id = d.event_id
+         WHERE d.status = 'pending'
+           AND (d.next_retry_at_ms IS NULL OR d.next_retry_at_ms <= ?)
+         ORDER BY d.id ASC
+         LIMIT ?
+        """,
+        (now_ms, limit),
+    ).fetchall()
+    return [_delivery_from_row(row) for row in rows]
+
+
+def update_alert_delivery(
+    con: sqlite3.Connection,
+    delivery_id: int,
+    *,
+    status: str,
+    attempts: int,
+    last_error: str | None,
+    sent_at_ms: int | None,
+    next_retry_at_ms: int | None,
+    reason: str | None = None,
+) -> None:
+    with con:
+        con.execute(
+            """
+            UPDATE alert_deliveries
+               SET status = ?, attempts = ?, last_error = ?, sent_at_ms = ?,
+                   next_retry_at_ms = ?, reason = ?
+             WHERE id = ?
+            """,
+            (status, attempts, last_error, sent_at_ms, next_retry_at_ms, reason, delivery_id),
+        )
+
+
+_DELIVERY_COLUMNS = (
+    "d.id, d.event_id, d.trigger, d.channel, d.status, d.attempts, d.last_error, "
+    "d.reason, d.created_at_ms, d.sent_at_ms, d.next_retry_at_ms, e.rule, e.metric"
+)
+
+
+def _delivery_from_row(row: tuple[Any, ...]) -> dict[str, Any]:
+    (delivery_id, event_id, trigger, channel, status, attempts, last_error, reason,
+     created_at_ms, sent_at_ms, next_retry_at_ms, rule, metric) = row
+    return {
+        "id": delivery_id,
+        "event_id": event_id,
+        "trigger": trigger,
+        "channel": channel,
+        "status": status,
+        "attempts": attempts,
+        "last_error": last_error,
+        "reason": reason,
+        "created_at_ms": created_at_ms,
+        "created_iso": iso_from_ms(created_at_ms),
+        "sent_at_ms": sent_at_ms,
+        "sent_iso": None if sent_at_ms is None else iso_from_ms(sent_at_ms),
+        "next_retry_at_ms": next_retry_at_ms,
+        "next_retry_iso": None if next_retry_at_ms is None else iso_from_ms(next_retry_at_ms),
+        "rule": rule,
+        "metric": metric,
+    }
+
+
+def get_alert_delivery(con: sqlite3.Connection, delivery_id: int) -> dict[str, Any] | None:
+    row = con.execute(
+        f"""
+        SELECT {_DELIVERY_COLUMNS}
+          FROM alert_deliveries d
+          LEFT JOIN anomaly_events e ON e.id = d.event_id
+         WHERE d.id = ?
+        """,
+        (delivery_id,),
+    ).fetchone()
+    return None if row is None else _delivery_from_row(row)
+
+
+def list_alert_deliveries(
+    con: sqlite3.Connection, *, event_id: int | None = None, limit: int = 50
+) -> list[dict[str, Any]]:
+    """Delivery history, newest first. The caller enforces the 200-row cap."""
+    rows = con.execute(
+        f"""
+        SELECT {_DELIVERY_COLUMNS}
+          FROM alert_deliveries d
+          LEFT JOIN anomaly_events e ON e.id = d.event_id
+         WHERE (:event_id IS NULL OR d.event_id = :event_id)
+         ORDER BY d.created_at_ms DESC, d.id DESC
+         LIMIT :limit
+        """,
+        {"event_id": event_id, "limit": limit},
+    ).fetchall()
+    return [_delivery_from_row(row) for row in rows]
+
+
+def alert_delivery_counts(con: sqlite3.Connection) -> dict[str, int]:
+    counts = {status: 0 for status in ALERT_STATUSES}
+    for status, count in con.execute(
+        "SELECT status, COUNT(*) FROM alert_deliveries GROUP BY status"
+    ).fetchall():
+        counts[str(status)] = int(count)
+    counts["total"] = sum(counts[status] for status in ALERT_STATUSES)
+    return counts
+
+
+def get_alert_state(con: sqlite3.Connection) -> dict[str, Any]:
+    row = con.execute(
+        "SELECT muted_until_ms, updated_at_ms FROM alert_state WHERE id = 1"
+    ).fetchone()
+    if row is None:
+        return {"muted_until_ms": None, "updated_at_ms": None}
+    return {"muted_until_ms": row[0], "updated_at_ms": row[1]}
+
+
+def set_alert_mute(con: sqlite3.Connection, *, muted_until_ms: int | None, updated_at_ms: int) -> None:
+    with con:
+        con.execute(
+            """
+            INSERT INTO alert_state (id, muted_until_ms, updated_at_ms)
+            VALUES (1, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                muted_until_ms = excluded.muted_until_ms,
+                updated_at_ms = excluded.updated_at_ms
+            """,
+            (muted_until_ms, updated_at_ms),
+        )

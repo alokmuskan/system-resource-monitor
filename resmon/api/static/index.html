@@ -182,9 +182,46 @@
       <div id="event-detail" class="detail" hidden></div>
     </section>
 
+    <section class="panel alerts-panel" id="alerts-panel" aria-labelledby="alerts-title">
+      <div class="events-head">
+        <h2 id="alerts-title"><span class="fig-index">09</span>Alert delivery</h2>
+        <span id="alerts-meta" class="muted">loading…</span>
+      </div>
+      <p id="alerts-demo-note" class="alerts-note" hidden>Sign in as owner to manage alert delivery and see delivery history for this host.</p>
+      <div id="alerts-content" class="alerts-body">
+        <p id="alerts-load-error" class="alerts-note error" hidden>Could not load alert settings. Check the database and try again.</p>
+        <p id="alerts-disabled" class="alerts-note" hidden>Alert delivery is off. Enable <code>[alerts]</code> in your config and set the channel settings to send alerts outside the browser.</p>
+        <div class="alerts-controls">
+          <div class="alerts-mute">
+            <span id="alerts-mute-text" class="muted">Not muted</span>
+            <button type="button" id="alert-mute-btn" class="alert-action" disabled>Mute for 1 hour</button>
+            <button type="button" id="alert-unmute-btn" class="alert-action" hidden>Clear mute</button>
+          </div>
+          <p id="alerts-action" class="alerts-note" role="status" hidden></p>
+        </div>
+        <div class="table-scroll">
+          <table id="alert-channels-table" aria-label="Alert channels">
+            <thead><tr><th>Channel</th><th>Status</th><th>Details</th><th>Test</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <div class="events-head alerts-history-head">
+          <h3>Delivery history</h3>
+          <span id="alerts-history-count" class="muted"></span>
+        </div>
+        <div id="alerts-history-empty" class="muted empty-state">loading…</div>
+        <div class="table-scroll">
+          <table id="alert-history-table" aria-label="Alert delivery history" hidden>
+            <thead><tr><th>Created</th><th>Channel</th><th>Trigger</th><th>Status</th><th>Event</th><th>Detail</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
     <section class="panel summary" aria-labelledby="summary-title">
       <div class="events-head">
-        <h2 id="summary-title"><span class="fig-index">09</span>Window statistics</h2>
+        <h2 id="summary-title"><span class="fig-index">10</span>Window statistics</h2>
         <div class="downloads" aria-label="Download this window">
           <span class="muted">Download:</span>
           <a id="dl-samples" href="#" download>samples CSV</a>

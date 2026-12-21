@@ -4,6 +4,7 @@
 # Precedence (normative, PROJECT_SPECIFICATION.md §6): CLI flag > env var > config.toml > default.
 # Environment overrides: RESMON_DB_PATH, RESMON_HOST, RESMON_PORT, RESMON_PUBLIC_DEMO, RESMON_LOG_LEVEL.
 # Auth/demo secrets are environment-only: RESMON_AUTH_PASSWORD, RESMON_SESSION_SECRET.
+# Alert secrets are environment-only: RESMON_ALERT_WEBHOOK_URL, RESMON_SMTP_PASSWORD.
 #
 # Every key below is a P-* parameter from PROJECT_SPECIFICATION.md §6 with its exact default.
 # Guard constants C-01 (rate ceiling), C-02 (z-score sigma floor) and C-03 (disk-space stride)
@@ -65,6 +66,26 @@ disk_read = 5242880            # bytes/s (5 MiB/s)
 disk_write = 5242880
 net_sent = 2097152             # bytes/s (2 MiB/s)
 net_recv = 2097152
+
+[alerts]
+enabled = false              # v2 Phase 2: off by default; no transport and no outbound call
+cooldown_minutes = 15        # per rule, metric and channel for repeated open alerts
+min_severity = "warning"     # "warning" or "critical"
+notify_on_close = false      # optional close message
+
+[alerts.webhook]
+enabled = false              # URL comes from RESMON_ALERT_WEBHOOK_URL only (secret)
+kind = "generic"             # "generic", "slack" or "discord"
+timeout_s = 5.0              # HTTP timeout in seconds
+
+[alerts.email]
+enabled = false              # password comes from RESMON_SMTP_PASSWORD only (secret)
+host = ""                    # e.g. "smtp.example.com"
+port = 587
+username = ""
+from = ""                    # sender address
+to = []                      # list of recipient addresses
+use_tls = true               # STARTTLS (port 465 uses implicit TLS)
 
 [logging]
 path = "logs/resmon.log"      # P-30

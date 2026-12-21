@@ -17,6 +17,8 @@ Schema version history (``PRAGMA user_version``):
   context switches/s,
   interrupts/s, soft interrupts/s, system calls/s, process count), added with ``ALTER TABLE``.
   Older rows keep ``NULL`` there, which the API and charts show as "no data", never as 0.
+* ``4`` — v2 Phase 2 alert delivery tables (``alert_deliveries`` and ``alert_state``).
+  Existing rows stay unchanged; the migration only creates the new tables.
 """
 
 from __future__ import annotations
@@ -27,7 +29,7 @@ from pathlib import Path
 
 log = logging.getLogger("resmon.storage.db")
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 # Columns added in v3, as (name, SQL type). Applied with ALTER TABLE when missing.
 SAMPLE_COLUMNS_V3: tuple[tuple[str, str], ...] = (
@@ -99,6 +101,28 @@ _DDL = (
         CHECK (ended_at_ms IS NULL OR ended_at_ms >= started_at_ms)
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS alert_deliveries (
+        id                INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_id          INTEGER,
+        trigger           TEXT    NOT NULL CHECK (trigger IN ('open','escalated','closed','test')),
+        channel           TEXT    NOT NULL CHECK (channel IN ('webhook','email')),
+        status            TEXT    NOT NULL CHECK (status IN ('pending','sent','failed','suppressed')),
+        attempts          INTEGER NOT NULL DEFAULT 0,
+        last_error        TEXT,
+        reason            TEXT    CHECK (reason IS NULL OR reason IN ('muted','cooldown')),
+        created_at_ms     INTEGER NOT NULL,
+        sent_at_ms        INTEGER,
+        next_retry_at_ms  INTEGER
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS alert_state (
+        id              INTEGER PRIMARY KEY CHECK (id = 1),
+        muted_until_ms  INTEGER,
+        updated_at_ms   INTEGER NOT NULL
+    )
+    """,
     "CREATE INDEX IF NOT EXISTS idx_events_started ON anomaly_events (started_at_ms)",
     "CREATE INDEX IF NOT EXISTS idx_events_metric_ts ON anomaly_events (metric, started_at_ms)",
     (
@@ -106,9 +130,25 @@ _DDL = (
         "ON anomaly_events (rule, metric) WHERE ended_at_ms IS NULL"
     ),
     "CREATE INDEX IF NOT EXISTS idx_runs_started ON collector_runs (started_at_ms)",
+    (
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_alert_deliveries_event "
+        "ON alert_deliveries (event_id, trigger, channel) WHERE event_id IS NOT NULL"
+    ),
+    (
+        "CREATE INDEX IF NOT EXISTS idx_alert_deliveries_due "
+        "ON alert_deliveries (status, next_retry_at_ms)"
+    ),
+    (
+        "CREATE INDEX IF NOT EXISTS idx_alert_deliveries_created "
+        "ON alert_deliveries (created_at_ms DESC, id DESC)"
+    ),
+    (
+        "CREATE INDEX IF NOT EXISTS idx_alert_deliveries_event "
+        "ON alert_deliveries (event_id)"
+    ),
 )
 
-REQUIRED_TABLES = ("samples", "anomaly_events", "collector_runs")
+REQUIRED_TABLES = ("samples", "anomaly_events", "collector_runs", "alert_deliveries", "alert_state")
 
 
 class StorageUnavailable(Exception):
@@ -163,10 +203,14 @@ def init_schema(con: sqlite3.Connection) -> None:
     version = con.execute("PRAGMA user_version").fetchone()[0]
     tables = _tables(con)
     if version == SCHEMA_VERSION and all(name in tables for name in REQUIRED_TABLES):
-        # Trust the version only if the v3 columns are really there (a pre-release build could
-        # have written version 3 with a different column set).
+        # Trust the version only if the v4 tables and v3 columns are really there (a pre-release
+        # build could have written the same version with a different column set).
         columns = {row[1] for row in con.execute("PRAGMA table_info(samples)")}
-        if all(name in columns for name, _ in SAMPLE_COLUMNS_V3):
+        delivery_columns = {row[1] for row in con.execute("PRAGMA table_info(alert_deliveries)")}
+        if (
+            all(name in columns for name, _ in SAMPLE_COLUMNS_V3)
+            and "reason" in delivery_columns
+        ):
             return
 
     with con:

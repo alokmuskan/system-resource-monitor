@@ -6,7 +6,7 @@
 | Version | 0.1.0 |
 | Depends on | `PROJECT_SPECIFICATION.md` §7 (units, retention), P-02/P-06…P-09/P-27, `RESOURCE_COLLECTION.md` (column meanings) |
 | Implements | FR-06, FR-07, FR-11, FR-12, FR-17, NFR-06, NFR-08 |
-| Last updated | 2026-10-25 |
+| Last updated | 2026-12-22 |
 
 Engine: **SQLite 3** through Python's stdlib `sqlite3`. One file, `data/resmon.db` (P-02). No ORM, no
 migration framework: the schema is small, and the SQL is part of what the report explains.
@@ -154,14 +154,15 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_events_open
 CREATE INDEX IF NOT EXISTS idx_runs_started ON collector_runs (started_at_ms);
 ```
 
-**As implemented (v1.0, `PRAGMA user_version = 3`).** The DDL above is schema v1 of this document. The code
+**As implemented (v2, `PRAGMA user_version = 4`).** The DDL above is schema v1 of this document. The code
 adds, in order: v2 — `samples.availability_text` (JSON of the per-group status, so `/samples/latest` can explain a
 `NULL`); v3 — `samples.cpu_per_core BLOB` (one unsigned byte per logical CPU, whole percent),
 `ctx_switches_ps REAL`, `interrupts_ps REAL`, `soft_interrupts_ps REAL`, `syscalls_ps REAL`,
-`process_count INTEGER` (D-031). Upgrades use `ALTER TABLE ... ADD COLUMN`; old rows keep `NULL`. A database
-from the prototype (whose `runs`/`episodes` tables never held usable data) has those two tables dropped and its
-`samples` kept. Measured size: 218 B/row with 12 cores → 25 MiB for 7 days at 5 s, 126 MiB at 1 s
-(`docs/evidence/measurements.md`).
+`process_count INTEGER` (D-031); v4 — `alert_deliveries` and `alert_state` for v2 Phase 2 alert delivery (D-036).
+Upgrades use `ALTER TABLE ... ADD COLUMN` for new columns and `CREATE TABLE/INDEX IF NOT EXISTS` for new tables;
+old rows stay intact and keep `NULL` for added columns. A database from the prototype (whose `runs`/`episodes`
+tables never held usable data) has those two tables dropped and its `samples` kept. Measured size: 218 B/row with
+12 cores → 25 MiB for 7 days at 5 s, 126 MiB at 1 s (`docs/evidence/measurements.md`).
 
 **Why `ts_ms` is the primary key.** It is unique by contract (one row per timestamp, §7.1), it is the only
 column every query ranges over, and in SQLite a `INTEGER PRIMARY KEY` is the rowid itself — so range scans and
@@ -180,6 +181,53 @@ one integer makes every row self-describing, including exported CSVs. The redund
 **Why `detail` is JSON text and not columns.** Rule parameters evolve (k, window, threshold, attribution
 snapshot). A JSON blob keeps the schema stable while preserving why the episode fired. It is never queried by
 field in v1, only displayed and exported.
+
+### 3.1 Schema v4 additions (v2 Phase 2, normative for alert delivery)
+
+Migration v3 → v4 only creates the tables and indexes below. Existing `samples`, `anomaly_events`, and
+`collector_runs` rows are unchanged.
+
+```sql
+CREATE TABLE IF NOT EXISTS alert_deliveries (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id          INTEGER,                  -- NULL for test messages
+    trigger           TEXT    NOT NULL CHECK (trigger IN ('open','escalated','closed','test')),
+    channel           TEXT    NOT NULL CHECK (channel IN ('webhook','email')),
+    status            TEXT    NOT NULL CHECK (status IN ('pending','sent','failed','suppressed')),
+    attempts          INTEGER NOT NULL DEFAULT 0,
+    last_error        TEXT,                     -- sanitized; never contains secrets
+    reason            TEXT    CHECK (reason IS NULL OR reason IN ('muted','cooldown')),
+    created_at_ms     INTEGER NOT NULL,
+    sent_at_ms        INTEGER,
+    next_retry_at_ms  INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS alert_state (
+    id              INTEGER PRIMARY KEY CHECK (id = 1),
+    muted_until_ms  INTEGER,
+    updated_at_ms   INTEGER NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_alert_deliveries_event
+    ON alert_deliveries (event_id, trigger, channel) WHERE event_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_alert_deliveries_due
+    ON alert_deliveries (status, next_retry_at_ms);
+CREATE INDEX IF NOT EXISTS idx_alert_deliveries_created
+    ON alert_deliveries (created_at_ms DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_alert_deliveries_event
+    ON alert_deliveries (event_id);
+```
+
+- `alert_deliveries` has no foreign key to `anomaly_events`, so delivery history survives event pruning. The event
+  rule and metric are read with a `LEFT JOIN` and are `NULL` when the event row is gone or for test rows.
+- The partial unique index prevents duplicate `(event_id, trigger, channel)` rows. Test rows use `event_id IS
+  NULL`, so repeated test messages are allowed.
+- `alert_state` holds one row (`id = 1`). A mute is active while `muted_until_ms > now`; clearing sets
+  `muted_until_ms` to `NULL` and updates `updated_at_ms`.
+- `reason` records why a suppressed row was not sent (`muted` or `cooldown`). It was added during implementation
+  so history is readable (D-036).
+- Pending rows with `next_retry_at_ms IS NULL` or `<= now` are due; retry uses 4 total attempts with 10, 60, and
+  300 s backoff, then stays `failed`. Pending rows resume after restart.
 
 ---
 

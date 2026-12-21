@@ -91,18 +91,19 @@ adjustments, and sleep/hibernate create gaps that a naive implementation reports
 | Authentication, TLS, multi-user accounts | Tool binds to `127.0.0.1` by default; a course demo does not justify an auth system |
 | Per-process disk and network attribution | Not available portably without ETW/eBPF; see §7 |
 | GPU, temperature, fan, battery telemetry | `psutil.sensors_*` is absent or unreliable on Windows |
-| Alert delivery (email, Slack, SMS, desktop notifications) | Detection is in scope; *delivery* is an optional enhancement (OE-05) |
+| Alert delivery (email, Slack, SMS, desktop notifications) | Detection is in scope. v2 Phase 2 adds optional webhook (generic, Slack, Discord) and email delivery, off by default; SMS and desktop delivery remain optional (OE-05) |
 | Cloud/remote storage, Prometheus/Grafana/ELK integration | Unnecessary infrastructure for a single-machine course project |
 | Long-term capacity planning, forecasting, ML anomaly models | Out of objective OBJ-4's deterministic, auditable definition |
 | Mobile app, user accounts, RBAC | Not related to the objectives |
 | Log ingestion other than the application's own samples/events | Not a log management product |
 
 > **v2 note (2026-12-22):** [`ROADMAP_V2.md`](ROADMAP_V2.md) plans the v2 work. **Phase 1 is implemented:** owner
-login (`RESMON_AUTH_PASSWORD`), signed sessions, and public sample demo mode (`api.public_demo = "sample"`). These
-are additive and stay off unless configured, so the **v1.0.0** scope and defaults above still describe local
-use. The later phases (alert delivery, threshold editor, Prometheus endpoint, per-volume/per-adapter views,
-capacity forecasting and HTML reports, `resmon watch`, `resmon init`, container-aware metrics, multi-host) are
-**not implemented yet**. When a later v2 phase lands, update this specification first.
+login (`RESMON_AUTH_PASSWORD`), signed sessions, and public sample demo mode (`api.public_demo = "sample"`).
+**Phase 2 is implemented:** optional webhook and email alert delivery (`[alerts]`, schema v4), off by default.
+These are additive and stay off unless configured, so the **v1.0.0** scope and defaults above still describe
+local use. The later phases (threshold editor, Prometheus endpoint, per-volume/per-adapter views, capacity
+forecasting and HTML reports, `resmon watch`, `resmon init`, container-aware metrics, multi-host) are **not
+implemented yet**. When a later v2 phase lands, update this specification first.
 
 ### 3.3 Essential vs. optional features
 
@@ -201,7 +202,7 @@ Identifiers are stable and referenced by `SYSTEM_ARCHITECTURE.md`, `API_SPECIFIC
 | NFR-07 | Collector survives a `psutil` exception for one metric: the sample is stored with that metric `NULL`, other metrics continue, and the failure is counted | T-ROB-01 |
 | NFR-08 | Abrupt termination (`SIGKILL`/`taskkill /F`) does not corrupt the database; it reopens cleanly | T-DB-03 |
 | NFR-09 | Runs without administrative elevation for all system-level metrics | T-PERM-01 |
-| NFR-10 | No outbound network access at runtime; all UI assets served locally so the demo works offline | Review + T-E2E-01 |
+| NFR-10 | No outbound network access by default; all UI assets served locally so the demo works offline. Outbound HTTP/SMTP happens only for enabled alert delivery (v2 Phase 2, V2-D06) | Review + T-E2E-01 |
 | NFR-11 | Startup from a clean environment (Python 3.11+ present) in ≤ 10 minutes following `README.md` | T-SETUP-01 |
 | NFR-12 | Typed, lint-clean code (`ruff`), ≥ 70 % line coverage on `collector/`, `storage/`, and `anomaly/` | Phase gates |
 | NFR-13 | Deterministic tests: no test depends on real elapsed time or the host's real load; clocks and psutil snapshots are injected | Test design rule |
@@ -266,6 +267,13 @@ configurable; the configuration key is given so `TECH_STACK.md`, `DATABASE_DESIG
 | P-31 | Disk-space path monitored | volume containing the database file (e.g. `D:\` when the DB is on `D:`) | `collector.disk_space_path` | One path; full disk-space table is out of scope |
 | P-32 | Z-score meaningful-value floor (per metric) | CPU 25 %, RAM 70 %, disk read/write 5 MiB/s, net sent/recv 2 MiB/s | `anomaly.zscore.min_value.<metric>` | Prevents z-score alerts on trivially small values in very stable series |
 | P-33 | Public demo mode (v2 Phase 1) | **`"off"`** | `api.public_demo` (`"off"` or `"sample"`) | `"sample"` serves fixed sample data to logged-out visitors and is active only when `RESMON_AUTH_PASSWORD` is set. Env override: `RESMON_PUBLIC_DEMO` |
+| P-34 | Alert delivery master switch (v2 Phase 2) | **`false`** | `alerts.enabled` | Off means no transport is created and no outbound call happens |
+| P-35 | Alert cooldown | **15 min** | `alerts.cooldown_minutes` | `0` or more; applies to repeated `open` alerts per rule, metric, and channel |
+| P-36 | Alert minimum severity | **`"warning"`** | `alerts.min_severity` | `"warning"` or `"critical"` |
+| P-37 | Notify on close | **`false`** | `alerts.notify_on_close` | Optional `closed` delivery |
+| P-38 | Webhook channel | **disabled**, `kind = "generic"`, 5 s timeout | `alerts.webhook.enabled`, `.kind`, `.timeout_s` | `kind` is `generic`, `slack`, or `discord`; URL from `RESMON_ALERT_WEBHOOK_URL` only |
+| P-39 | Email channel | **disabled**, port 587, `use_tls = true` | `alerts.email.enabled`, `.host`, `.port`, `.username`, `.from`, `.to`, `.use_tls` | Password from `RESMON_SMTP_PASSWORD` only; port 465 uses implicit TLS |
+| P-40 | Alert retry policy | **4 total attempts**; backoff **10, 60, 300 s** | fixed (`resmon/alerts.py`) | Initial attempt plus 3 retries; after the last failure the row stays `failed` |
 
 ### 6.1 Fixed guard constants (not configurable in v1)
 
@@ -294,6 +302,33 @@ Access modes are `open` (no password), `owner` (valid session), `demo` (guest, s
 sample mode off). In `locked` mode, `/dashboard` redirects to `/login`, data APIs return `401 unauthorized`, and
 `/api/v1/health` returns only `status` and `app_version`. Demo data is generated in a temporary SQLite database and
 never reads the real database. Writes require an owner session and a matching `X-Resmon-CSRF` header.
+
+### 6.3 v2 Phase 2 alert delivery settings
+
+Outbound alert delivery is off by default (`[alerts] enabled = false`): no transport is created and no outbound
+call can happen. The webhook URL and SMTP password are environment-only secrets. Treat the whole webhook URL as a
+secret because it can contain a token; it never appears in API payloads, logs, error text, or the UI.
+
+| Setting | Default | Rule |
+|---|---|---|
+| `alerts.enabled` | `false` | Master switch. When false, `POST /api/v1/alerts/test` returns `400 alerts_disabled` |
+| `alerts.cooldown_minutes` | `15` | `0` or more. A repeated `open` alert inside the cooldown is recorded as `suppressed` with reason `cooldown` |
+| `alerts.min_severity` | `"warning"` | `"warning"` or `"critical"`; lower-severity triggers are not planned |
+| `alerts.notify_on_close` | `false` | When true, a closed episode also creates a `closed` delivery row |
+| `alerts.webhook.enabled` | `false` | Enables the webhook channel |
+| `alerts.webhook.kind` | `"generic"` | `generic` (full JSON payload), `slack` (`{"text": ...}`), or `discord` (`{"content": ...}`) |
+| `alerts.webhook.timeout_s` | `5.0` | Greater than 0; HTTP socket timeout in seconds |
+| `alerts.email.enabled` | `false` | Enables the email channel |
+| `alerts.email.host` / `.port` | `""` / `587` | Host name and port 1–65535 |
+| `alerts.email.username` | `""` | SMTP login name; when set, `RESMON_SMTP_PASSWORD` is required |
+| `alerts.email.from` / `.to` | `""` / `[]` | Sender address and non-empty recipient list; TOML key is `from` |
+| `alerts.email.use_tls` | `true` | STARTTLS on port 587; port 465 uses implicit TLS |
+| `RESMON_ALERT_WEBHOOK_URL` | unset | Environment-only secret. Must be an `http` or `https` URL |
+| `RESMON_SMTP_PASSWORD` | unset | Environment-only secret. Never stored or returned |
+
+A mute (`POST /api/v1/alerts/mute`) suppresses all event triggers with reason `muted`; `test` bypasses cooldown and
+mute. A separate dispatcher thread sends due rows in `run` and `collect` modes. `serve` has no dispatcher, so it can
+show history and send a test message but creates no new event alerts.
 
 ## 7. Units, timestamps, and data conventions
 

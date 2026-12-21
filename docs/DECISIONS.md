@@ -5,7 +5,7 @@
 | Document status | Living document (append-only for accepted decisions) |
 | Version | 0.1.0 |
 | Depends on | `PROJECT_SPECIFICATION.md` (master), all technical documents |
-| Last updated | 2026-10-25 |
+| Last updated | 2026-12-22 |
 
 Format: ADR-lite. Each decision states the **context**, the **options considered**, the **decision**, the
 **consequences** (including what it costs), and its **status**. A decision is only changed by adding a new
@@ -55,6 +55,7 @@ Status values: `Accepted` · `Pending` (chosen but not yet validated by implemen
 | D-033 | Verify the network rate with UDP to TEST-NET-1; L-04 corrected (no loopback on Windows) | Accepted |
 | D-034 | A restart after downtime > gap threshold writes a gap row | Accepted |
 | D-035 | Windows process table read in one `NtQuerySystemInformation` call (OE-01) | Accepted |
+| D-036 | v2 alert delivery: schema v4, separate dispatcher, suppression reasons, 4 total attempts | Accepted |
 
 ---
 
@@ -808,6 +809,34 @@ create_time)`. Validated against psutil for 373 processes; other platforms keep 
 structure layout, 64-bit only; the code falls back to psutil if the call fails.
 
 **Related.** D-027, OE-01, NFR-01, L-08.
+
+---
+
+## D-036 — v2 alert delivery: schema v4, separate dispatcher, suppression reasons
+
+**Date.** 2026-12-22 · **Status.** Accepted
+
+**Context.** v2 Phase 2 adds outbound webhook and email delivery. The roadmap left a few details open: how to
+record why a delivery was suppressed, the exact retry policy, and how the dispatcher runs beside the collector.
+The delivery path must not block sampling, and secrets must stay out of stored data, logs, API responses, and the
+UI.
+
+**Decision.** Schema v4 adds `alert_deliveries` and `alert_state`; existing tables and rows stay unchanged. The
+delivery table includes a nullable `reason` column (`muted` or `cooldown`) that the roadmap's column list did not
+name, so suppressed history is readable. The collector and detector only plan delivery rows inside the database
+write; a separate daemon dispatcher thread sends due rows in `run` and `collect` modes. Retry allows 4 total
+attempts (initial + 3 retries) with backoff 10, 60, and 300 s; `GET /api/v1/alerts` reports this policy. The test
+route is synchronous, rate-limited to 5 per client per 60 s, and accepts an optional JSON body. Secrets stay in
+environment variables only: the full webhook URL and SMTP password are never stored in the database or returned.
+The `alert_deliveries` unique key covers `(event_id, trigger, channel)` where `event_id` is not null; test rows
+use a null event id so repeated tests are allowed.
+
+**Consequences.** (+) Sampling latency is unaffected by slow or failing channels. (+) Every suppression and retry
+is visible in history and the dashboard. (+) Old databases migrate in place with no row changes. (−) One more
+schema version and one more background thread in `run`/`collect`. (−) `serve` creates no event alerts because it
+has no dispatcher thread.
+
+**Related.** V2-D05, V2-D06, `ROADMAP_V2.md` Phase 2, `DATABASE_DESIGN.md` §3, `API_SPECIFICATION.md` §4.10.
 
 ---
 

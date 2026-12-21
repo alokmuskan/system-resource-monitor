@@ -10,6 +10,40 @@ labelled explicitly, because a version number that implies working software when
 
 ## [Unreleased]
 
+### Added — v2 Phase 2: webhook and email alert delivery
+
+- **Outbound alert delivery:** optional webhook (HTTP `POST`, JSON, 5 s timeout) and SMTP email channels that
+  send anomaly messages without an open dashboard. Off by default: with `[alerts] enabled = false`, no transport
+  is created and no outbound call can happen. No new dependency; uses stdlib `urllib` and `smtplib`.
+- **Triggers and rules:** `open` and severity `escalated` triggers send to each enabled channel that meets
+  `min_severity`; `closed` is optional with `notify_on_close = false`. Cooldown is per rule, metric, and channel;
+  suppressed rows stay visible with `reason` `cooldown` or `muted`. A mute suppresses all triggers; `test` bypasses
+  cooldown and mute.
+- **Delivery engine:** a separate daemon dispatcher thread sends due rows in `run` and `collect` modes; it never
+  runs on the sampling/detection thread. Failed sends retry with 4 total attempts and 10/60/300 s backoff. Pending
+  rows resume after restart; a unique key prevents duplicate `(event_id, trigger, channel)` rows. `serve` has no
+  dispatcher and creates no event alerts, but can show history and send tests.
+- **Channels and payloads:** webhook `kind` is `generic`, `slack`, or `discord`; generic payload includes
+  `event_id`, `trigger`, `rule`, `metric`, `severity`, `started_at_ms`, `ended_at_ms`, `peak_value`,
+  `threshold_value`, `sample_count`, `message`, and `app_version`. Slack sends `{"text": ...}`; Discord sends
+  `{"content": ...}`.
+- **API:** `GET /api/v1/alerts`, `GET /api/v1/alerts/deliveries`, `POST /api/v1/alerts/test`,
+  `POST /api/v1/alerts/mute`, and `DELETE /api/v1/alerts/mute`. Management routes are owner-only in auth mode
+  (including GET; guests get `401 unauthorized` in demo and locked modes) and check `X-Resmon-CSRF` for writes.
+  The test route is synchronous and rate-limited to 5 sends per client per 60 s (`429 rate_limited`,
+  `Retry-After`).
+- **UI:** new full-width **Alert delivery** panel on the dashboard: channel status and non-secret details, **Send
+  test**, **Mute for 1 hour**, **Clear mute**, and delivery history with plain empty, disabled, and failure states.
+  Demo guests see only an owner sign-in note and the page never requests alert settings in demo mode.
+- **Config and secrets:** `[alerts]` (`enabled`, `cooldown_minutes`, `min_severity`, `notify_on_close`),
+  `[alerts.webhook]` (`enabled`, `kind`, `timeout_s`), and `[alerts.email]` (`enabled`, `host`, `port`,
+  `username`, `from`, `to`, `use_tls`). `RESMON_ALERT_WEBHOOK_URL` (the whole URL is secret) and
+  `RESMON_SMTP_PASSWORD` are environment-only and never appear in API payloads, logs, UI, or error text.
+- **Schema:** schema version 4 adds `alert_deliveries` and `alert_state`; existing tables and rows stay intact
+  and old databases migrate automatically.
+- **Tests:** `tests/test_alerts.py` adds 15 tests with fake transports and no real network or sleep. Full suite:
+  182 passed; `ruff check` clean.
+
 ### Added — v2 Phase 1: owner login and public sample demo mode
 
 - **Owner login:** optional single-owner password auth with `RESMON_AUTH_PASSWORD` (minimum 8 characters) and
@@ -37,8 +71,8 @@ labelled explicitly, because a version number that implies working software when
 ### Added (documentation)
 
 - **v2 feature roadmap:** [`docs/ROADMAP_V2.md`](ROADMAP_V2.md) defines 10 planned phases with settings,
-  security rules, and acceptance checklists. Phase 1 is now implemented; the other phases are still planned.
-  The roadmap is also linked from `README.md` and the specification.
+  security rules, and acceptance checklists. Phases 1 and 2 are now implemented; the other phases are still
+  planned. The roadmap is also linked from `README.md` and the specification.
 
 ---
 

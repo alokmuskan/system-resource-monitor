@@ -6,7 +6,7 @@
 | Version | 0.1.0 (contract version `v1`) |
 | Depends on | `PROJECT_SPECIFICATION.md` §7 (units, timestamps), P-10/P-29; `DATABASE_DESIGN.md` §6 (queries); `ANOMALY_DETECTION.md` (event fields) |
 | Implements | FR-08, FR-09, FR-12, FR-16, FR-20, E-13…E-15, NFR-04 |
-| Last updated | 2026-10-25 |
+| Last updated | 2026-12-22 |
 
 **Is a separate API needed?** Yes — but not a separate *service*. The dashboard is a static page that needs
 data, so the application exposes a small read-only HTTP API. That API is the boundary between "measurement"
@@ -22,7 +22,7 @@ process and no public/remote API**; the contract below is served by the same pro
 |---|---|
 | Base path | `/api/v1` (P-29). Breaking changes → `/api/v2`; additive fields do not bump the version |
 | Base URL | `http://127.0.0.1:8000` (P-03) |
-| Methods | `GET` only in v1. The API is read-only; nothing in the UI mutates history |
+| Methods | History endpoints are `GET` only. v2 adds owner auth (`POST`) and alert management (`POST`, `DELETE`); these never change history rows |
 | Content type | `application/json; charset=utf-8` (UTF-8, no BOM) |
 | Timestamps in requests | **Epoch milliseconds as a decimal integer** (`from`, `to`, `bucket`). No ISO strings in query parameters: URLs then carry no timezone ambiguity or `+`/`:` encoding traps |
 | Timestamps in responses | Both `ts_ms` (integer, epoch ms UTC) and `ts_iso` (ISO-8601 UTC, e.g. `2026-10-25T09:14:03.250Z`). Clients use `ts_ms` for arithmetic and `ts_iso` for display/debugging |
@@ -31,10 +31,10 @@ process and no public/remote API**; the contract below is served by the same pro
 | Naming | `snake_case` fields, plural resources, metric ids from `ANOMALY_DETECTION.md` §2 (`cpu`, `memory`, `disk_read`, `disk_write`, `net_sent`, `net_recv`) |
 | Ordering | Series ascending by time; event lists descending by `started_at_ms` |
 | Limits | Every array is bounded (P-10 for points, `limit` for events). No endpoint can return unbounded data |
-| Auth | None (localhost, single user). Documented limitation, not an oversight |
+| Auth | Four access modes (`open`, `owner`, `demo`, `locked`) from v2 Phase 1; see §4.9. Auth is off when `RESMON_AUTH_PASSWORD` is unset (local single user) |
 | CORS | Not enabled: the dashboard is same-origin. A cross-origin client is not supported in v1 |
 | Compression | Starlette's `GZipMiddleware` (not Uvicorn itself, which has none) may compress responses > 500 B; clients must not assume it |
-| Rate limiting | None; the expected load is one or two local tabs polling at ≤ 1 Hz |
+| Rate limiting | Login failures and alert test sends are limited in memory (see §4.9 and §4.10). Read endpoints are not rate-limited; the expected load is one or two local tabs polling at ≤ 1 Hz |
 | Interactive docs | `/openapi.json` is generated locally; `/api/docs` renders Swagger UI, whose JS/CSS assets are fetched **from a CDN by FastAPI's default template**. It is separate from the hand-written `/docs` page. The dashboard does not load it automatically, and NFR-10's offline claim applies to the dashboard, overview and documentation pages (T-E2E-01). For a strictly offline session use `/openapi.json` or set `api.docs_enabled = false` (the static `/docs` page remains) |
 
 **Contract enforcement.** The Pydantic models in `resmon/api/schemas.py` are the machine-readable twin of this
@@ -58,10 +58,15 @@ by the contract test T-API-09, which asserts the presence and required fields of
 | 9 | GET | `/api/v1/auth/session` | Current access mode and CSRF token for an owner session | once at load and after login |
 | 10 | POST | `/api/v1/auth/login` | Owner login with a JSON password body | on the login page |
 | 11 | POST | `/api/v1/auth/logout` | End the owner session (CSRF header required) | on Sign out |
+| 12 | GET | `/api/v1/alerts` | Alert settings, channel state, mute state, and delivery counts | at load and periodically |
+| 13 | GET | `/api/v1/alerts/deliveries` | Delivery history, newest first, optional `event_id` and `limit` | with alert panel |
+| 14 | POST | `/api/v1/alerts/test` | Send one test message to a ready channel (owner only, rate-limited) | on Send test |
+| 15 | POST | `/api/v1/alerts/mute` | Set the mute end time from `minutes` or `until_ms` (owner only) | on Mute |
+| 16 | DELETE | `/api/v1/alerts/mute` | Clear the mute (owner only) | on Clear mute |
 
-Deliberately absent: other mutation endpoints (pause/resume is OE-06), delete endpoints (pruning is a CLI/ops
-concern), per-process endpoints (OE-01), and export endpoints (OE-02) when not enabled. Authentication endpoints
-exist only for the single-owner login described in §4.9.
+Deliberately absent: other mutation endpoints (pause/resume is OE-06), history delete endpoints (pruning is a CLI/ops
+concern), per-process endpoints (OE-01), and export endpoints (OE-02) when not enabled. Mutations exist only for
+owner login, alert test, alarm mute, and dashboard settings in later v2 phases.
 
 ---
 
@@ -195,7 +200,13 @@ in the same point always agree.
 |---|---|---|
 | `invalid_parameter` | 400 / 422 | Wrong type, out of range, unknown enum value (including FastAPI's own validation, remapped by an exception handler) |
 | `invalid_range` | 400 | `from >= to`, or a range so large it exceeds the retention window by more than one allowed multiple |
+| `alerts_disabled` | 400 | Alert delivery is off (`alerts.enabled = false`), so no test can be sent |
+| `channel_not_configured` | 400 | The chosen channel is disabled or missing its required settings |
+| `unauthorized` | 401 | Login required in auth mode, or wrong login credentials |
+| `forbidden` | 403 | CSRF header missing or wrong on an owner write |
 | `not_found` | 404 | Unknown event id, or unknown path |
+| `rate_limited` | 429 | Too many failed logins or too many test messages; includes `Retry-After` |
+| `delivery_failed` | 502 | The test message could not be sent; message text is sanitized |
 | `storage_unavailable` | 503 | Database is missing, unreadable, or failed `quick_check` |
 | `internal_error` | 500 | Unexpected failure; the message is generic and the traceback is only in the log (never leaked) |
 
@@ -519,6 +530,79 @@ password is set (minimum 8 characters), access uses one of four modes returned b
 - In `demo` mode, `/api/v1/system` returns fictional host facts (`host: "demo-node"`, `demo: true`), and
   `/api/v1/processes` returns fictional `demo-*` processes. Real host names, paths, database rows, and process
   names are never read for guest requests.
+- When auth is enabled, all `/api/v1/alerts` paths require the `owner` mode, including `GET`. Guests in `demo`
+  and `locked` modes get `401 unauthorized` without alert settings or history.
+
+### 4.10 Alert delivery management (v2 Phase 2)
+
+Alert delivery is off by default. `GET /api/v1/alerts` and the routes below expose non-secret settings, channel
+state, mute state, and delivery history. They never return the webhook URL or SMTP password. In open local mode
+they are available without login; in auth mode a valid owner session is required (writes also need `X-Resmon-CSRF`).
+
+**`GET /api/v1/alerts`**
+
+```json
+{
+  "enabled": true,
+  "cooldown_minutes": 15,
+  "min_severity": "warning",
+  "notify_on_close": false,
+  "channels": [
+    {"name": "webhook", "enabled": true, "configured": true, "status": "ready",
+     "kind": "generic", "timeout_s": 5.0},
+    {"name": "email", "enabled": true, "configured": false, "status": "not_configured",
+     "reason": "missing RESMON_SMTP_PASSWORD", "host": "smtp.example.com", "port": 587,
+     "username": "alerts@example.com", "from": "alerts@example.com",
+     "to": ["owner@example.com"], "use_tls": true}
+  ],
+  "mute": {"muted": false, "muted_until_ms": null, "updated_at_ms": null},
+  "deliveries": {"pending": 0, "sent": 1, "failed": 0, "suppressed": 0, "total": 1},
+  "retry": {"max_attempts": 4, "backoff_s": [10, 60, 300]}
+}
+```
+
+Channel `status` is `disabled` (master switch or channel off), `not_configured` (enabled but missing settings, with a
+non-secret `reason`), or `ready`. Webhook channel objects never include the URL. Email `to` is a list of addresses;
+the SMTP password is never returned. `mute.muted` is true only while `muted_until_ms` is in the future.
+
+**`GET /api/v1/alerts/deliveries?event_id=&limit=`**
+
+`event_id` is an optional positive integer; `limit` defaults to 50, minimum 1, and is capped at 200. Response:
+`{"count": N, "limit": L, "deliveries": [...]}` ordered newest first by `created_at_ms` then `id`.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id` | integer | Delivery row id |
+| `event_id` | integer or null | Anomaly event id; `null` for a test message |
+| `trigger` | string | `open` \| `escalated` \| `closed` \| `test` |
+| `channel` | string | `webhook` \| `email` |
+| `status` | string | `pending` \| `sent` \| `failed` \| `suppressed` |
+| `attempts` | integer | Send attempts made so far |
+| `last_error` | string or null | Sanitized failure text; never contains secrets |
+| `reason` | string or null | `muted` \| `cooldown` for suppressed rows |
+| `created_at_ms` / `created_iso` | integer / string | Creation time |
+| `sent_at_ms` / `sent_iso` | integer / string or null | Successful send time |
+| `next_retry_at_ms` / `next_retry_iso` | integer / string or null | Next retry time when pending |
+| `rule`, `metric` | string or null | From the event; `null` for a test message |
+
+**`POST /api/v1/alerts/test`**
+
+Request body is optional JSON. `{"channel": "webhook"|"email"}` picks a channel; if the body is omitted, the
+single ready channel is used. No ready channel or an unknown channel: `400 invalid_parameter` with details. A chosen
+channel that is not ready: `400 channel_not_configured`; alerts disabled: `400 alerts_disabled`. Rate limit: 5 sends
+per client per 60 s, then `429 rate_limited` with `Retry-After` and details `retry_after_s`. The send runs
+synchronously and stores a final `sent` or `failed` row (`attempts: 1` for a test). Success: `200` with
+`{"ok": true, "channel": "...", "delivery": {...}}`. Send failure: `502 delivery_failed` with details
+`channel` and optional `delivery_id`; the error text is sanitized and holds no URL or password.
+
+**`POST /api/v1/alerts/mute`**
+
+JSON body must contain exactly one of `minutes` (number greater than 0) or `until_ms` (positive whole epoch ms).
+Otherwise `400 invalid_parameter`. Success returns the full `GET /api/v1/alerts` payload plus `"ok": true`.
+
+**`DELETE /api/v1/alerts/mute`**
+
+Clears the mute and returns the full settings payload plus `"ok": true`.
 
 ---
 

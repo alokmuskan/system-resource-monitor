@@ -22,6 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from resmon import __version__
+from resmon.alerts import AlertService, AlertTestLimiter
 from resmon.api.auth import (
     CSRF_HEADER,
     AuthManager,
@@ -108,9 +109,12 @@ def create_app(
     static_dir: Path | str | None = None,
     auth: AuthManager | None = None,
     demo: DemoData | None = None,
+    alerts: AlertService | None = None,
+    alert_test_limiter: AlertTestLimiter | None = None,
 ) -> FastAPI:
     config = config or Config()
     auth = auth if auth is not None else AuthManager.from_env()
+    alert_service = alerts if alerts is not None else AlertService(config)
     demo_enabled = bool(auth.enabled and config.api.public_demo == "sample")
     demo_obj = demo if demo is not None else (DemoData(config) if demo_enabled else None)
     docs = config.api.docs_enabled
@@ -127,6 +131,10 @@ def create_app(
     app.state.started_monotonic = time.monotonic()
     app.state.processes = processes
     app.state.auth = auth
+    app.state.alerts = alert_service
+    app.state.alert_test_limiter = alert_test_limiter or AlertTestLimiter(
+        clock=lambda: alert_service.now_ms() / 1000.0
+    )
     app.state.demo_enabled = demo_enabled
     app.state.demo = demo_obj
     app.state.system = {**system_facts(config), "processes_enabled": processes is not None}
@@ -165,6 +173,8 @@ def create_app(
         if path == "/api/v1" or path.startswith("/api/v1/"):
             if path in ("/api/v1/auth/session", "/api/v1/auth/login", "/api/v1/health"):
                 return await call_next(request)
+            if path.startswith("/api/v1/alerts") and mode != "owner":
+                return error_response(401, "unauthorized", "login required")
             if mode == "locked":
                 return error_response(401, "unauthorized", "login required")
             if mode == "demo" and request.method not in ("GET", "HEAD"):

@@ -7,16 +7,25 @@ rendered by ``app.py`` into the single error envelope.
 
 from __future__ import annotations
 
+import math
 import os
 import sqlite3
 import time
 from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from resmon import export
+from resmon.alerts import (
+    AlertDeliveryError,
+    AlertsDisabledError,
+    AlertService,
+    AlertTestLimiter,
+    ChannelNotConfiguredError,
+)
 from resmon.anomaly.detector import static_limits
 from resmon.api.auth import (
     SESSION_COOKIE,
@@ -29,7 +38,7 @@ from resmon.api.auth import (
 from resmon.collector.runner import CollectorStatus
 from resmon.config import Config
 from resmon.storage import repository
-from resmon.storage.db import SCHEMA_VERSION, StorageUnavailable, connect_readonly
+from resmon.storage.db import SCHEMA_VERSION, StorageUnavailable, connect, connect_readonly
 
 router = APIRouter(prefix="/api/v1", tags=["resmon"])
 
@@ -96,6 +105,40 @@ def get_con(request: Request) -> Iterator[sqlite3.Connection]:
 
 
 ReadConnection = Annotated[sqlite3.Connection, Depends(get_con)]
+
+
+def _require_owner(request: Request) -> None:
+    """Owner-only routes stay open in local auth-off mode, like the rest of the API."""
+    if request.app.state.auth.enabled and request_mode(request) != "owner":
+        raise ApiError(401, "unauthorized", "login required")
+
+
+async def _json_body(request: Request) -> dict[str, Any]:
+    content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
+    if content_type != "application/json":
+        raise ApiError(400, "invalid_request", "send a JSON body")
+    try:
+        body = await request.json()
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise ApiError(400, "invalid_request", "invalid JSON body") from exc
+    if not isinstance(body, dict):
+        raise ApiError(400, "invalid_request", "JSON body must be an object")
+    return body
+
+
+@contextmanager
+def _alert_write_con(request: Request) -> Iterator[sqlite3.Connection]:
+    """Short write connection for alert management endpoints (never used for samples)."""
+    try:
+        con = connect(_config(request).storage.path)
+    except (sqlite3.Error, OSError) as exc:
+        raise ApiError(503, "storage_unavailable", "storage unavailable") from exc
+    try:
+        yield con
+    except sqlite3.Error as exc:
+        raise ApiError(503, "storage_unavailable", f"database error: {exc}") from exc
+    finally:
+        con.close()
 
 
 # --------------------------------------------------------------------------------------
@@ -544,3 +587,127 @@ def api_cores(
     """Per-logical-core CPU % as a ``cores x columns`` matrix of bucket averages."""
     from_v, to_v = _range(from_ms, to_ms, WINDOWS_MS["5m"])
     return repository.core_heatmap(con, from_ms=from_v, to_ms=to_v, columns=columns)
+
+
+# --------------------------------------------------------------------------------------
+# 11. Alert delivery management (v2 Phase 2)
+# --------------------------------------------------------------------------------------
+
+
+@router.get("/alerts")
+def api_alerts(request: Request, con: ReadConnection) -> dict[str, Any]:
+    """Non-secret alert settings, channel states, mute state, and delivery counts."""
+    _require_owner(request)
+    service: AlertService = request.app.state.alerts
+    return service.settings_payload(con)
+
+
+@router.get("/alerts/deliveries")
+def api_alert_deliveries(
+    request: Request,
+    con: ReadConnection,
+    event_id: int | None = Query(default=None, ge=1),
+    limit: int = Query(default=50, ge=1),
+) -> dict[str, Any]:
+    """Delivery history, newest first. ``limit`` is capped at 200."""
+    _require_owner(request)
+    capped = min(limit, 200)
+    rows = repository.list_alert_deliveries(con, event_id=event_id, limit=capped)
+    return {"count": len(rows), "limit": capped, "deliveries": rows}
+
+
+@router.post("/alerts/test")
+async def api_alerts_test(request: Request) -> dict[str, Any]:
+    """Send one test message to a configured channel. Owner-only and rate-limited."""
+    _require_owner(request)
+    service: AlertService = request.app.state.alerts
+    if not service.config.alerts.enabled:
+        raise ApiError(400, "alerts_disabled", "alerts are disabled")
+    limiter: AlertTestLimiter = request.app.state.alert_test_limiter
+    client = _client_key(request)
+    retry = limiter.retry_after(client)
+    if retry:
+        raise ApiError(
+            429,
+            "rate_limited",
+            "too many test messages",
+            {"retry_after_s": retry},
+            headers={"Retry-After": str(retry)},
+        )
+    if request.headers.get("content-length", "0") == "0" and not request.headers.get(
+        "content-type"
+    ):
+        body: dict[str, Any] = {}
+    else:
+        body = await _json_body(request)
+    channel = body.get("channel")
+    if channel is None:
+        active = service.ready_channels()
+        if len(active) == 1:
+            channel = active[0]
+    if not isinstance(channel, str) or channel not in repository.ALERT_CHANNELS:
+        raise ApiError(
+            400,
+            "invalid_parameter",
+            f"unknown channel {channel!r}",
+            {"allowed": list(repository.ALERT_CHANNELS)},
+        )
+    limiter.record(client)
+    with _alert_write_con(request) as con:
+        try:
+            delivery = service.send_test(con, channel)
+        except AlertsDisabledError as exc:
+            raise ApiError(400, "alerts_disabled", str(exc)) from exc
+        except ChannelNotConfiguredError as exc:
+            raise ApiError(400, "channel_not_configured", str(exc)) from exc
+        except AlertDeliveryError as exc:
+            details = {"channel": exc.channel}
+            if exc.delivery is not None:
+                details["delivery_id"] = exc.delivery["id"]
+            raise ApiError(502, "delivery_failed", str(exc), details) from exc
+    return {"ok": True, "channel": channel, "delivery": delivery}
+
+
+@router.post("/alerts/mute")
+async def api_alerts_mute(request: Request) -> dict[str, Any]:
+    """Set the mute end time from ``minutes`` or ``until_ms``."""
+    _require_owner(request)
+    body = await _json_body(request)
+    has_minutes = "minutes" in body
+    has_until = "until_ms" in body
+    if has_minutes == has_until:
+        raise ApiError(
+            400, "invalid_parameter", "give exactly one of minutes or until_ms"
+        )
+    service: AlertService = request.app.state.alerts
+    now = service.now_ms()
+    if has_minutes:
+        minutes = body["minutes"]
+        if (
+            isinstance(minutes, bool)
+            or not isinstance(minutes, int | float)
+            or not math.isfinite(minutes)
+            or minutes <= 0
+        ):
+            raise ApiError(400, "invalid_parameter", "minutes must be greater than 0")
+        until_ms = now + round(float(minutes) * 60_000)
+    else:
+        until_ms = body["until_ms"]
+        if isinstance(until_ms, bool) or not isinstance(until_ms, int) or until_ms <= 0:
+            raise ApiError(400, "invalid_parameter", "until_ms must be a positive whole number")
+    with _alert_write_con(request) as con:
+        repository.set_alert_mute(con, muted_until_ms=until_ms, updated_at_ms=now)
+        payload = service.settings_payload(con, now_ms=now)
+    return {**payload, "ok": True}
+
+
+@router.delete("/alerts/mute")
+def api_alerts_unmute(request: Request) -> dict[str, Any]:
+    """Clear the mute."""
+    _require_owner(request)
+    service: AlertService = request.app.state.alerts
+    now = service.now_ms()
+    with _alert_write_con(request) as con:
+        repository.set_alert_mute(con, muted_until_ms=None, updated_at_ms=now)
+        payload = service.settings_payload(con, now_ms=now)
+    return {**payload, "ok": True}

@@ -25,6 +25,7 @@ from typing import Any
 import psutil
 
 from resmon import __version__
+from resmon.alerts import AlertService
 from resmon.anomaly.detector import Detector, Episode
 from resmon.collector.metrics import (
     Clock,
@@ -256,9 +257,37 @@ class _InterruptibleClock:
 class DatabaseSink:
     """Persists detector episodes through the repository (ANOMALY_DETECTION.md §7)."""
 
-    def __init__(self, con: sqlite3.Connection, processes: ProcessMonitor | None = None) -> None:
+    def __init__(
+        self,
+        con: sqlite3.Connection,
+        processes: ProcessMonitor | None = None,
+        alerts: AlertService | None = None,
+    ) -> None:
         self.con = con
         self.processes = processes
+        self.alerts = alerts
+        self._severity_by_event: dict[int, str] = {}
+
+    def _notify(self, episode: Episode, trigger: str) -> None:
+        """Queue delivery rows only; network work belongs to the dispatcher thread."""
+        if self.alerts is None or episode.event_id is None:
+            return
+        event = {
+            "event_id": episode.event_id,
+            "rule": episode.rule,
+            "metric": episode.metric,
+            "severity": episode.severity,
+            "started_at_ms": episode.started_at_ms,
+            "ended_at_ms": episode.ended_at_ms,
+            "peak_value": episode.peak_value,
+            "threshold_value": episode.threshold_value,
+            "sample_count": episode.sample_count,
+            "end_reason": episode.end_reason,
+        }
+        try:
+            self.alerts.plan_event(self.con, event=event, trigger=trigger)
+        except Exception as exc:  # noqa: BLE001 - alert planning must not block sampling
+            log.error("alert delivery planning failed: %s", type(exc).__name__)
 
     def opened(self, episode: Episode) -> None:
         # OE-01: record which processes were the heaviest when the episode opened, so the
@@ -275,6 +304,9 @@ class DatabaseSink:
                       episode.rule, episode.metric, exc)
             repository.repair_orphans(self.con)
             episode.event_id = self._insert(episode)
+        if episode.event_id is not None:
+            self._severity_by_event[episode.event_id] = episode.severity
+            self._notify(episode, "open")
 
     def _insert(self, episode: Episode) -> int:
         return repository.insert_event(
@@ -295,6 +327,10 @@ class DatabaseSink:
                 self.con, episode.event_id, peak_value=episode.peak_value,
                 severity=episode.severity, sample_count=episode.sample_count,
             )
+            previous = self._severity_by_event.get(episode.event_id)
+            if previous is not None and previous != "critical" and episode.severity == "critical":
+                self._notify(episode, "escalated")
+            self._severity_by_event[episode.event_id] = episode.severity
 
     def closed(self, episode: Episode) -> None:
         if episode.event_id is None or episode.ended_at_ms is None:
@@ -309,6 +345,8 @@ class DatabaseSink:
             sample_count=episode.sample_count,
             detail=episode.detail,
         )
+        self._notify(episode, "closed")
+        self._severity_by_event.pop(episode.event_id, None)
 
 
 def host_facts() -> dict[str, str]:
@@ -339,10 +377,14 @@ class SamplingLoop(threading.Thread):
         max_ticks: int | None = None,
         now_ms: Callable[[], int] | None = None,
         processes: ProcessMonitor | None = None,
+        alerts: AlertService | None = None,
     ) -> None:
         super().__init__(name="resmon-collector", daemon=True)
         self.processes = processes
         self.config = config
+        if alerts is None and config.alerts.enabled:
+            alerts = AlertService(config)
+        self.alerts = alerts
         self.db_path = config.storage.path
         self.status = status or CollectorStatus()
         self.status.expected = True
@@ -390,8 +432,11 @@ class SamplingLoop(threading.Thread):
                 sample_interval_ms=self.config.collector.interval_ms, **facts,
             )
             self.status.run_id = run_id
-            detector = Detector(self.config.anomaly, DatabaseSink(con, self.processes),
-                                platform=facts["platform"])
+            detector = Detector(
+                self.config.anomaly,
+                DatabaseSink(con, self.processes, self.alerts),
+                platform=facts["platform"],
+            )
             seeded = detector.seed(
                 repository.recent_metric_rows(con, self.config.anomaly.zscore.window))
             log.info("collector started run_id=%d interval_ms=%d db=%s zscore_seed=%d",

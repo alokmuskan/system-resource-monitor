@@ -9,9 +9,10 @@
 | Target release | 2.0.0 |
 | Depends on | `PROJECT_SPECIFICATION.md`, `TECH_STACK.md`, `API_SPECIFICATION.md`, `DATABASE_DESIGN.md`, `DASHBOARD_SPECIFICATION.md` |
 
-**Planning document.** No v2 feature is implemented yet. For v1.0.0 behavior, `PROJECT_SPECIFICATION.md` remains the
-source of truth. This document defines the v2 scope changes, phase order, and acceptance conditions. When a phase
-is implemented, update the specification set and `CHANGELOG.md` with the exact behavior that landed.
+**Planning document.** Phases 1 and 2 are implemented (2026-12-22). The remaining phases are planned. For current
+behavior, `PROJECT_SPECIFICATION.md` and `CHANGELOG.md` are the source of truth. This document defines the v2 scope
+changes, phase order, and acceptance conditions. When a phase is implemented, update the specification set and
+`CHANGELOG.md` with the exact behavior that landed.
 
 ---
 
@@ -39,7 +40,7 @@ is complete. v1.0.0 keeps its original scope.
 | # | Phase | Priority | Effort | Status | Commit message after completion |
 |---|---|---|---|---|---|
 | 1 | Login and public sample demo mode | P0 | Medium | **Done** (2026-12-22) | `Add owner login and public sample demo mode` |
-| 2 | Alert delivery outside the browser | P1 | Medium | Planned | `Add webhook and email alert delivery` |
+| 2 | Alert delivery outside the browser | P1 | Medium | **Done** (2026-12-22) | `Add webhook and email alert delivery` |
 | 3 | Threshold editor in the dashboard | P1 | Medium | Planned | `Add dashboard threshold editor with history replay` |
 | 4 | Prometheus metrics endpoint | P1 | Low–medium | Planned | `Add Prometheus metrics endpoint and Grafana example` |
 | 5 | Per-volume storage and per-adapter network views | P2 | Medium | Planned | `Add per-volume and per-adapter network views` |
@@ -52,8 +53,8 @@ is complete. v1.0.0 keeps its original scope.
 Priority: P0 = security or release blocker; P1 = high user value; P2 = strong product depth; P3 = small usability
 wins; Stretch = large or platform-specific work. Commit messages are drafts for the completed diff. After each
 phase, the assistant writes the final commit message based on the files and tests that actually landed. `git commit`
-runs only when the owner asks. Phase 1 is implemented; see `CHANGELOG.md` for the exact behavior and `API_SPECIFICATION.md`
-for the session state names.
+runs only when the owner asks. Phases 1 and 2 are implemented; see `CHANGELOG.md` for the exact behavior and
+`API_SPECIFICATION.md` for the session state names and alert endpoint shapes.
 
 ### 2.1 Common phase gate
 
@@ -187,9 +188,11 @@ Webhook payload for `generic`: `event_id`, `trigger` (`open`, `escalated`, `clos
 Add two tables with a schema migration that keeps all old rows:
 
 - `alert_deliveries`: `id`, nullable `event_id`, `trigger`, `channel`, `status` (`pending`, `sent`, `failed`,
-  `suppressed`), `attempts`, `last_error`, `created_at_ms`, `sent_at_ms`, `next_retry_at_ms`, and a unique key for
-  `(event_id, trigger, channel)` when `event_id` is not null.
-- `alert_state`: one row for `muted_until_ms` and `updated_at_ms`.
+  `suppressed`), `attempts`, `last_error`, nullable `reason` (`muted` or `cooldown`), `created_at_ms`,
+  `sent_at_ms`, `next_retry_at_ms`, and a unique key for `(event_id, trigger, channel)` when `event_id` is not
+  null.
+- `alert_state`: one row for `muted_until_ms` and `updated_at_ms`. The `reason` column was added during
+  implementation so suppressed rows show why delivery did not happen (V2-D05, D-036).
 
 | Endpoint | Purpose |
 |---|---|
@@ -205,16 +208,23 @@ API, logs, or errors.
 
 ### 4.4 Acceptance checklist
 
-- [ ] With alerts disabled, no transport is created and no outbound call happens.
-- [ ] A simulated episode open sends exactly one message per enabled channel. Repeated samples in the same episode do
+- [x] With alerts disabled, no transport is created and no outbound call happens.
+- [x] A simulated episode open sends exactly one message per enabled channel. Repeated samples in the same episode do
       not resend. A severity escalation sends one message.
-- [ ] Cooldown, mute, `min_severity`, and `notify_on_close` change delivery as specified and leave visible history.
-- [ ] A failed send retries in the background and never delays sampling or event detection. Tests use a fake transport
+- [x] Cooldown, mute, `min_severity`, and `notify_on_close` change delivery as specified and leave visible history.
+- [x] A failed send retries in the background and never delays sampling or event detection. Tests use a fake transport
       and no real network or sleep.
-- [ ] A restart resumes pending deliveries without duplicates.
-- [ ] All management endpoints require the owner session in auth mode and pass CSRF checks.
-- [ ] Webhook URL and SMTP password are absent from API payloads, logs, and error text.
-- [ ] Test, mute, history, and disabled-channel states work in the UI.
+- [x] A restart resumes pending deliveries without duplicates.
+- [x] All management endpoints require the owner session in auth mode and pass CSRF checks.
+- [x] Webhook URL and SMTP password are absent from API payloads, logs, and error text.
+- [x] Test, mute, history, and disabled-channel states work in the UI.
+
+**Implementation note (2026-12-22).** Schema v4 adds `alert_deliveries` and `alert_state`; old rows stay
+unchanged. Retry uses 4 total attempts (initial + 3 retries) with 10, 60, and 300 s backoff, shown in
+`GET /alerts.retry`. `POST /alerts/test` allows 5 sends per client per 60 s and returns `429 rate_limited` with
+`Retry-After`. Event alerts are planned inside the collector write path; a separate daemon dispatcher thread sends
+them in `run` and `collect` modes. `serve` mode has no dispatcher. See `API_SPECIFICATION.md` §4.10,
+`DATABASE_DESIGN.md` §3, and D-036.
 
 ### 4.5 Risks and notes
 

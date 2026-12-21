@@ -343,13 +343,33 @@ disk_write = 5242880
 net_sent = 2097152                <span class="c"># bytes/s (2 MiB/s)</span>
 net_recv = 2097152
 
+[alerts]
+enabled = false              <span class="c"># off by default; no transport and no outbound call</span>
+cooldown_minutes = 15        <span class="c"># per rule, metric and channel for repeated open alerts</span>
+min_severity = "warning"     <span class="c"># "warning" or "critical"</span>
+notify_on_close = false      <span class="c"># optional closed message</span>
+
+[alerts.webhook]
+enabled = false              <span class="c"># URL comes from RESMON_ALERT_WEBHOOK_URL only</span>
+kind = "generic"             <span class="c"># "generic", "slack" or "discord"</span>
+timeout_s = 5.0
+
+[alerts.email]
+enabled = false              <span class="c"># password comes from RESMON_SMTP_PASSWORD only</span>
+host = ""
+port = 587
+username = ""
+from = ""
+to = []
+use_tls = true
+
 [logging]
 path = "logs/resmon.log"
 level = "INFO"</code></pre>
         </div>
 
         <h3>Environment variables</h3>
-        <p>Most overrides map to a key in <code>config.toml</code>. Auth secrets are environment-only and are never stored in the file.</p>
+        <p>Most overrides map to a key in <code>config.toml</code>. Auth and alert secrets are environment-only and are never stored in the file. Treat the whole webhook URL as secret because it can hold a token.</p>
         <div class="table-wrap">
           <table>
             <thead><tr><th>Variable</th><th>Overrides</th><th>Use case</th></tr></thead>
@@ -361,6 +381,8 @@ level = "INFO"</code></pre>
               <tr><td><code>RESMON_LOG_LEVEL</code></td><td><code>logging.level</code></td><td>Set <code>DEBUG</code> while diagnosing a platform issue.</td></tr>
               <tr><td><code>RESMON_AUTH_PASSWORD</code></td><td>secret, no TOML key</td><td>Enable owner login. Minimum 8 characters. Unset means auth is off.</td></tr>
               <tr><td><code>RESMON_SESSION_SECRET</code></td><td>secret, no TOML key</td><td>Sign sessions. Minimum 32 characters when auth is on. Unset means sessions end on restart.</td></tr>
+              <tr><td><code>RESMON_ALERT_WEBHOOK_URL</code></td><td>secret, no TOML key</td><td>Webhook URL for <code>[alerts.webhook]</code> (generic, Slack, or Discord). The whole URL is secret.</td></tr>
+              <tr><td><code>RESMON_SMTP_PASSWORD</code></td><td>secret, no TOML key</td><td>SMTP password for <code>[alerts.email]</code> when <code>username</code> is set.</td></tr>
             </tbody>
           </table>
         </div>
@@ -372,6 +394,8 @@ level = "INFO"</code></pre>
           <li>Port already in use: exit 1; try <code>RESMON_PORT=8001</code> or <code>--port 8001</code>.</li>
           <li>Database directory not writable: exit 2 with the path and OS error.</li>
           <li>Retention <code>0</code>: pruning is disabled for that table.</li>
+          <li><code>alerts.cooldown_minutes</code> below 0, <code>min_severity</code> not <code>warning</code>/<code>critical</code>, or an unknown webhook <code>kind</code>: exit 2 at startup.</li>
+          <li><code>alerts.webhook.timeout_s</code> at or below 0, <code>alerts.email.port</code> outside 1–65535, or an empty <code>to</code> entry: exit 2 at startup.</li>
         </ul>
         <div class="callout">
           <svg class="callout-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>
@@ -403,6 +427,7 @@ level = "INFO"</code></pre>
               <tr><td>Per-core heatmap</td><td>One row per logical CPU. Stronger colour means a busier core. Hover a cell for the average and sample count.</td></tr>
               <tr><td>Top processes</td><td>Opt-in. Top programs by CPU and by memory, with PID, CPU % and memory. Scanned in the background, not per request.</td></tr>
               <tr><td>Anomaly events</td><td>Episodes in the selected window. Select a row for trigger statistics, baseline values, end reason and responsible processes.</td></tr>
+              <tr><td>Alert delivery</td><td>Channel status, non-secret details, delivery history, <strong>Send test</strong>, <strong>Mute for 1 hour</strong> and <strong>Clear mute</strong>. Needs owner login in auth mode; demo guests see only an owner sign-in note.</td></tr>
               <tr><td>Window statistics</td><td>Min, average, p95, max and sample count per metric, plus downloads for the selected window.</td></tr>
             </tbody>
           </table>
@@ -415,6 +440,7 @@ level = "INFO"</code></pre>
           <li><strong>Theme:</strong> Auto follows the operating system; Light and Dark override it. The choice is stored in the browser.</li>
           <li><strong>Alerts:</strong> asks the browser for permission and shows a desktop notification when a new episode opens. Nothing leaves the machine.</li>
           <li><strong>Report:</strong> prints the page or saves it as a PDF using the browser print dialog.</li>
+          <li><strong>Alert delivery:</strong> in the panel, send a test message to a ready channel, mute delivery for 1 hour, or clear the mute. Channel setup stays in <code>config.toml</code> and environment variables.</li>
           <li><strong>Status bar:</strong> collector state, interval, samples written and stored, database size, collector CPU cost, event counts and warnings.</li>
         </ul>
         <p>
@@ -560,6 +586,14 @@ level = "INFO"</code></pre>
               <tr><td><span class="method">GET</span> <code>/api/v1/processes</code></td><td>Opt-in. Top processes by CPU and by memory (RSS) from a cached snapshot. Returns 404 unless resmon started with <code>--processes</code>. Never scans per request.</td></tr>
               <tr><td><span class="method">GET</span> <code>/api/v1/export</code></td><td>Download a bounded range. <code>from</code> and <code>to</code> are required. <code>format</code>: <code>csv</code> or <code>json</code>; <code>layout</code>: <code>long</code> or <code>wide</code>; <code>dataset</code>: <code>samples</code> or <code>events</code>.</td></tr>
               <tr><td><span class="method">GET</span> <code>/api/v1/cores</code></td><td>Per-logical-core CPU % as a matrix of bucket averages for the per-core heatmap. Optional <code>columns</code> from 10 to 400 (default 120).</td></tr>
+              <tr><td><span class="method">GET</span> <code>/api/v1/auth/session</code></td><td>Current access mode (<code>open</code>, <code>owner</code>, <code>demo</code>, <code>locked</code>) and the CSRF token for an owner session.</td></tr>
+              <tr><td><span class="method">POST</span> <code>/api/v1/auth/login</code></td><td>Owner login with a JSON password body. Sets the session cookie; failed attempts are rate-limited.</td></tr>
+              <tr><td><span class="method">POST</span> <code>/api/v1/auth/logout</code></td><td>End the owner session. Needs a matching <code>X-Resmon-CSRF</code> header.</td></tr>
+              <tr><td><span class="method">GET</span> <code>/api/v1/alerts</code></td><td>Non-secret alert settings, channel status, mute state, delivery counts, and retry policy. Owner only when auth is on.</td></tr>
+              <tr><td><span class="method">GET</span> <code>/api/v1/alerts/deliveries</code></td><td>Delivery history, newest first. Optional <code>event_id</code> and <code>limit</code> (default 50, max 200). Owner only when auth is on.</td></tr>
+              <tr><td><span class="method">POST</span> <code>/api/v1/alerts/test</code></td><td>Send a test message to a ready channel. Owner only when auth is on; limited to 5 per client per 60 s.</td></tr>
+              <tr><td><span class="method">POST</span> <code>/api/v1/alerts/mute</code></td><td>Mute delivery from <code>{"minutes": 60}</code> or <code>{"until_ms": ...}</code>. Owner only when auth is on; needs CSRF.</td></tr>
+              <tr><td><span class="method">DELETE</span> <code>/api/v1/alerts/mute</code></td><td>Clear the mute. Owner only when auth is on; needs CSRF.</td></tr>
             </tbody>
           </table>
         </div>
@@ -588,8 +622,10 @@ curl "http://127.0.0.1:8000/api/v1/export?from=1700000000000&amp;to=170000060000
         </div>
         <p>
           Common codes: <code>invalid_parameter</code> (400 or 422), <code>invalid_range</code> (400),
-          <code>not_found</code> (404), <code>storage_unavailable</code> (503), <code>not_ready</code> (503)
-          and <code>internal_error</code> (500). Error details never include a traceback.
+          <code>alerts_disabled</code> (400), <code>channel_not_configured</code> (400), <code>unauthorized</code> (401),
+          <code>forbidden</code> (403), <code>not_found</code> (404), <code>rate_limited</code> (429),
+          <code>delivery_failed</code> (502), <code>storage_unavailable</code> (503), <code>not_ready</code> (503)
+          and <code>internal_error</code> (500). Error details never include a traceback or secret.
         </p>
         <div class="callout warn">
           <svg class="callout-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 2.4 17.5A2 2 0 0 0 4.1 20.5h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
@@ -598,8 +634,11 @@ curl "http://127.0.0.1:8000/api/v1/export?from=1700000000000&amp;to=170000060000
             read host telemetry. For a public deployment, set <code>RESMON_AUTH_PASSWORD</code>,
             <code>RESMON_SESSION_SECRET</code>, and <code>RESMON_PUBLIC_DEMO=sample</code>: visitors get fixed
             sample data and a read-only demo, and the owner signs in at <code>/login</code> for real data. With auth
-            on, <code>/api/docs</code> and <code>/openapi.json</code> need owner login. Swagger UI loads its
-            JavaScript and CSS from a CDN, so it needs internet access; the rest of the site loads no external assets.
+            on, <code>/api/docs</code> and <code>/openapi.json</code> need owner login. Alert management routes
+            (<code>/api/v1/alerts*</code>) also need owner login, including GET, and writes need
+            <code>X-Resmon-CSRF</code>. Swagger UI loads its JavaScript and CSS from a CDN, so it needs internet
+            access; the rest of the site loads no external assets. Outbound alert calls happen only when alert
+            delivery is enabled and configured.
           </p>
         </div>
       </section>
@@ -805,9 +844,10 @@ python -m resmon db init</code></pre>
         <details>
           <summary>Does resmon send my data anywhere?</summary>
           <p>
-            No. The dashboard, landing page and documentation load only local assets and call the local API.
-            The only network step is installing dependencies. Swagger UI at <code>/api/docs</code> loads its
-            assets from a CDN and can be disabled.
+            Not by default. The dashboard, landing page and documentation load only local assets and call the
+            local API. The only default network step is installing dependencies. When you enable alert
+            delivery, resmon sends configured anomaly messages to your webhook or SMTP server with timeouts.
+            Swagger UI at <code>/api/docs</code> loads its assets from a CDN and can be disabled.
           </p>
         </details>
         <details>

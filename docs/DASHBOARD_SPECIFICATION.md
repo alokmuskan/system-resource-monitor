@@ -6,7 +6,7 @@
 | Version | 0.1.0 |
 | Depends on | `PROJECT_SPECIFICATION.md` (FR-13…FR-16, P-04/P-05/P-10, §7 units), `API_SPECIFICATION.md`, `ANOMALY_DETECTION.md` |
 | Implements | FR-13, FR-14, FR-15, FR-16, NFR-03, NFR-10 |
-| Last updated | 2026-10-25 |
+| Last updated | 2026-12-22 |
 
 The dashboard is a **single page of static files** (`resmon/api/static/`) served by the application: no build
 step, no framework, no CDN. It is served from the same origin as the API, so there is no CORS configuration
@@ -25,8 +25,9 @@ and no second server.
 | Work offline | All assets local (NFR-10); no fonts, analytics, or CDN calls |
 | Readable on a laptop and a projector | High contrast, large axis labels, 2×2 grid that collapses to 1 column |
 
-Explicit non-goals: theming/dark mode, drag-to-select ranges, per-process panels, alert configuration in the UI,
-mobile-native layout, i18n. A course demo does not need them, and each would compete with correctness for time.
+Explicit non-goals: drag-to-select ranges, per-process panels, alert channel setup in the UI (channel settings
+stay in `config.toml`; the v2 panel only tests and mutes), mobile-native layout, i18n. A course demo does not need
+them, and each would compete with correctness for time.
 
 ---
 
@@ -440,3 +441,38 @@ The landing page live card also reads `/api/v1/auth/session`:
 
 The login page uses `login.html` and `login.js` with the shared `site.css`; it loads no external assets. The dashboard
 keeps the same print behavior in demo mode, with sample host facts in the printed header.
+
+---
+
+## 14. v2 Phase 2: alert delivery panel
+
+A full-width **Alert delivery** panel (`#alerts-panel`) sits below the anomaly events table and above window
+statistics. Its heading has figure index **09**; window statistics moves to **10**. It reads `GET /api/v1/alerts`
+and `GET /api/v1/alerts/deliveries?limit=50`; it refreshes about every 5 s while the page polls, never in demo or
+locked mode.
+
+| Area | Behavior |
+|---|---|
+| Heading metadata | `loading…`, `delivery off`, `delivery on · warning+ · cooldown 15 min`, or `unavailable` |
+| Disabled note | Visible when `enabled` is false: alert delivery is off and needs `[alerts]` plus channel settings in the config |
+| Channel table | One row per channel with name, status badge (`ready`, `not configured`, `disabled`), non-secret details, and **Send test** |
+| Mute controls | **Mute for 1 hour** (`minutes: 60`) calls `POST /api/v1/alerts/mute`; **Clear mute** calls `DELETE /api/v1/alerts/mute`. Hidden/disabled as appropriate. Muted text shows the local end time |
+| Action line | Plain status words for sending, success, failure, mute, and clear mute; failures show the API error message and never a secret |
+| Delivery history | Newest 50 rows: created time, channel, trigger, status (plus suppression reason), event id or `test`, and detail (`reason`, sanitized error, attempt count, retry time). Empty state: `No alert deliveries yet.` Error state: `Could not load delivery history.` |
+| Load failure | If settings fail to load: `Could not load alert settings. Check the database and try again.` and the channels are cleared |
+
+State rules:
+
+- **`open` and `owner`:** full panel. **Send test** is enabled only when `enabled` is true, the channel status is
+  `ready`, and no request is busy. Writes include `X-Resmon-CSRF` when the session has a CSRF token. A 401 sends
+  the page to `/login?next=/dashboard`.
+- **`demo`:** only `Sign in as owner to manage alert delivery and see delivery history for this host.` The page
+  must not request `GET /alerts` or delivery history, because guest alert requests return 401 and would redirect
+  to login. No channel, mute, or history data is shown.
+- **`locked`:** `/dashboard` redirects to `/login` before the panel is used.
+
+- Secrets and full webhook URLs never appear in the panel, DOM text, or error messages. The email channel shows
+  host, port, sender, and recipients only; the SMTP password is never returned by the API.
+- In print/PDF output the panel stays, but the interactive mute/test controls are hidden.
+- On narrow screens the channel and history tables scroll horizontally inside `.table-scroll`; buttons wrap
+  without overlapping text.
