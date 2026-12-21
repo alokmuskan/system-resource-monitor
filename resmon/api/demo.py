@@ -20,7 +20,7 @@ from typing import Any
 from resmon import __version__
 from resmon.anomaly.detector import static_limits
 from resmon.collector.metrics import Reading
-from resmon.config import Config
+from resmon.config import AnomalyConfig, Config
 from resmon.storage import repository
 from resmon.storage.db import SCHEMA_VERSION, connect, connect_readonly, init_schema
 
@@ -245,7 +245,8 @@ class DemoData:
         last_ts = latest["ts_ms"] if latest else None
         age = None if last_ts is None else max(0, now - last_ts)
         availability = dict(latest["availability"]) if latest else {}
-        limits = static_limits(self.config.anomaly)
+        demo_anomaly = AnomalyConfig()
+        limits = static_limits(demo_anomaly)
         size = self.path.stat().st_size if self.path.exists() else 0
         wal = Path(str(self.path) + "-wal")
         return {
@@ -285,6 +286,10 @@ class DemoData:
                 "disk_write_bps": limits["disk_write"],
                 "net_sent_bps": limits["net_sent"],
                 "net_recv_bps": limits["net_recv"],
+                "trigger_samples": demo_anomaly.trigger_samples,
+                "clear_samples": demo_anomaly.clear_samples,
+                "clear_margin_pct": demo_anomaly.clear_margin_pct,
+                "clear_margin_ratio": demo_anomaly.clear_margin_ratio,
             },
             "events": {"total": counts["events"], "open": counts["open_events"]},
             "warnings": [],

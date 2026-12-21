@@ -154,11 +154,12 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_events_open
 CREATE INDEX IF NOT EXISTS idx_runs_started ON collector_runs (started_at_ms);
 ```
 
-**As implemented (v2, `PRAGMA user_version = 4`).** The DDL above is schema v1 of this document. The code
+**As implemented (v2, `PRAGMA user_version = 5`).** The DDL above is schema v1 of this document. The code
 adds, in order: v2 — `samples.availability_text` (JSON of the per-group status, so `/samples/latest` can explain a
 `NULL`); v3 — `samples.cpu_per_core BLOB` (one unsigned byte per logical CPU, whole percent),
 `ctx_switches_ps REAL`, `interrupts_ps REAL`, `soft_interrupts_ps REAL`, `syscalls_ps REAL`,
-`process_count INTEGER` (D-031); v4 — `alert_deliveries` and `alert_state` for v2 Phase 2 alert delivery (D-036).
+`process_count INTEGER` (D-031); v4 — `alert_deliveries` and `alert_state` for v2 Phase 2 alert delivery (D-036);
+v5 — `app_settings` for saved dashboard threshold overrides (v2 Phase 3, D-037).
 Upgrades use `ALTER TABLE ... ADD COLUMN` for new columns and `CREATE TABLE/INDEX IF NOT EXISTS` for new tables;
 old rows stay intact and keep `NULL` for added columns. A database from the prototype (whose `runs`/`episodes`
 tables never held usable data) has those two tables dropped and its `samples` kept. Measured size: 218 B/row with
@@ -228,6 +229,30 @@ CREATE INDEX IF NOT EXISTS idx_alert_deliveries_event
   so history is readable (D-036).
 - Pending rows with `next_retry_at_ms IS NULL` or `<= now` are due; retry uses 4 total attempts with 10, 60, and
   300 s backoff, then stays `failed`. Pending rows resume after restart.
+
+### 3.2 Schema v5 additions (v2 Phase 3, normative for saved dashboard settings)
+
+Migration v4 → v5 only creates the table below. Existing `samples`, `anomaly_events`, `collector_runs`,
+`alert_deliveries`, and `alert_state` rows are unchanged.
+
+```sql
+CREATE TABLE IF NOT EXISTS app_settings (
+    key           TEXT    PRIMARY KEY,  -- 'thresholds' for the dashboard override
+    value         TEXT    NOT NULL,     -- JSON object of the editable threshold values
+    updated_at_ms INTEGER NOT NULL
+);
+```
+
+- `key = 'thresholds'` holds one JSON object with all ten editable values (`cpu_percent`,
+  `memory_percent`, `disk_read_bps`, `disk_write_bps`, `net_sent_bps`, `net_recv_bps`,
+  `trigger_samples`, `clear_samples`, `clear_margin_pct`, `clear_margin_ratio`). Values use the same
+  units as `anomaly_events` and the API (`%` and bytes/s).
+- Saving the thresholds override and closing open `static_threshold` episodes with `end_reason = 'manual'`
+  happen in one transaction (`repository.apply_thresholds_update`). The close time is the newest stored
+  sample timestamp, or the request time when the database has no samples.
+- Reset deletes the `thresholds` row. The table is available for other settings in later phases.
+- An unreadable or invalid stored override is ignored with a warning, and the configured base values stay
+  effective (D-037).
 
 ---
 

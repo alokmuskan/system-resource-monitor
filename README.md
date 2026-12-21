@@ -35,10 +35,11 @@ load can take 30–60 seconds, and its SQLite history resets when Render restart
 `collector/`, `storage/`, `anomaly/`); `ruff check .` is clean. Not implemented in v1.0: OE-04 per-interface
 network, OE-06 pause/resume, OE-07 adaptive sampling, OE-08/09 (out of scope for v1.0).
 
-**v2 progress:** Phase 1 (owner login and public sample demo mode) and Phase 2 (webhook and email alert delivery)
-are done. The remaining phases are dashboard threshold editor, Prometheus endpoint, per-volume and per-adapter views,
-capacity forecast and HTML reports, `resmon watch`, `resmon init`, container-aware metrics, and multi-host
-monitoring. See [`docs/ROADMAP_V2.md`](docs/ROADMAP_V2.md) for scope, order, and acceptance tests.
+**v2 progress:** Phase 1 (owner login and public sample demo mode), Phase 2 (webhook and email alert delivery), and
+Phase 3 (dashboard threshold editor with history replay) are done. The remaining phases are Prometheus endpoint,
+per-volume and per-adapter views, capacity forecast and HTML reports, `resmon watch`, `resmon init`,
+container-aware metrics, and multi-host monitoring. See [`docs/ROADMAP_V2.md`](docs/ROADMAP_V2.md) for scope,
+order, and acceptance tests. The full test suite is 190 tests.
 
 ### Measured on the development laptop (12 logical CPUs, Windows 11)
 
@@ -125,6 +126,22 @@ shows channel status and delivery history, and has **Send test**, **Mute for 1 h
 In auth mode these controls need owner login; demo guests see no alert settings or history. `serve` mode has no
 dispatcher, so it can test channels and show history but creates no event alerts. See [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)
 for Slack, Discord, and SMTP examples.
+
+### Editing thresholds in the dashboard
+
+The dashboard **Thresholds** panel edits the ten static/hysteresis values without touching `config.toml`: CPU and
+memory %, disk and network MiB/s limits, trigger/clear samples, clear margin %, and clear margin ratio. It shows
+where each value came from (`saved override`, `environment`, `config.toml`, or `built-in default`), validates
+inline, and offers **Preview last 24h** (also 1 h, 6 h, or 7 days) to replay recorded samples and compare current
+vs. proposed episode counts. **Save** applies to the live detector on its next tick, closes open static-threshold
+episodes with end reason `manual`, and resets static trigger/clear counters; z-score state is not reset. **Reset**
+restores configured values and deletes the saved override.
+
+Saved overrides live in the database (`app_settings`, key `thresholds`), so they survive a restart when the database
+file persists. On a free Render instance the SQLite file is temporary: a saved override resets when Render restarts
+unless the disk is persistent or the values are copied to `config.toml` or environment settings. In auth mode only
+the signed-in owner can read or change thresholds; demo guests see an owner sign-in note instead. Preview is
+read-only and bounded to 7 days. See [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) for details.
 
 **Live demo:** [https://resmon-ztd2.onrender.com/](https://resmon-ztd2.onrender.com/) — overview page, dashboard, docs and API on the hosted server.
 

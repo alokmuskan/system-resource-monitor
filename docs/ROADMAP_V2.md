@@ -9,8 +9,8 @@
 | Target release | 2.0.0 |
 | Depends on | `PROJECT_SPECIFICATION.md`, `TECH_STACK.md`, `API_SPECIFICATION.md`, `DATABASE_DESIGN.md`, `DASHBOARD_SPECIFICATION.md` |
 
-**Planning document.** Phases 1 and 2 are implemented (2026-12-22). The remaining phases are planned. For current
-behavior, `PROJECT_SPECIFICATION.md` and `CHANGELOG.md` are the source of truth. This document defines the v2 scope
+**Planning document.** Phases 1, 2, and 3 are implemented (2026-12-22). The remaining phases are planned. For
+current behavior, `PROJECT_SPECIFICATION.md` and `CHANGELOG.md` are the source of truth. This document defines the v2 scope
 changes, phase order, and acceptance conditions. When a phase is implemented, update the specification set and
 `CHANGELOG.md` with the exact behavior that landed.
 
@@ -41,7 +41,7 @@ is complete. v1.0.0 keeps its original scope.
 |---|---|---|---|---|---|
 | 1 | Login and public sample demo mode | P0 | Medium | **Done** (2026-12-22) | `Add owner login and public sample demo mode` |
 | 2 | Alert delivery outside the browser | P1 | Medium | **Done** (2026-12-22) | `Add webhook and email alert delivery` |
-| 3 | Threshold editor in the dashboard | P1 | Medium | Planned | `Add dashboard threshold editor with history replay` |
+| 3 | Threshold editor in the dashboard | P1 | Medium | **Done** (2026-12-22) | `Add dashboard threshold editor with history replay` |
 | 4 | Prometheus metrics endpoint | P1 | Low–medium | Planned | `Add Prometheus metrics endpoint and Grafana example` |
 | 5 | Per-volume storage and per-adapter network views | P2 | Medium | Planned | `Add per-volume and per-adapter network views` |
 | 6 | Capacity forecast and standalone HTML reports | P2 | Medium | Planned | `Add capacity forecast and HTML reports` |
@@ -53,8 +53,8 @@ is complete. v1.0.0 keeps its original scope.
 Priority: P0 = security or release blocker; P1 = high user value; P2 = strong product depth; P3 = small usability
 wins; Stretch = large or platform-specific work. Commit messages are drafts for the completed diff. After each
 phase, the assistant writes the final commit message based on the files and tests that actually landed. `git commit`
-runs only when the owner asks. Phases 1 and 2 are implemented; see `CHANGELOG.md` for the exact behavior and
-`API_SPECIFICATION.md` for the session state names and alert endpoint shapes.
+runs only when the owner asks. Phases 1, 2, and 3 are implemented; see `CHANGELOG.md` for the exact behavior and
+`API_SPECIFICATION.md` for the session state names, alert endpoint shapes, and threshold routes.
 
 ### 2.1 Common phase gate
 
@@ -286,14 +286,28 @@ The dashboard adds a **Thresholds** panel or dialog with the editable fields, un
 
 ### 5.4 Acceptance checklist
 
-- [ ] Valid values save and apply without a restart. New episodes use the new thresholds.
-- [ ] Invalid values return 422 in the error envelope. No partial write happens.
-- [ ] Open static episodes close with `manual` on save. Z-score state continues without reset.
-- [ ] Reset restores config values and removes the DB row.
-- [ ] Preview matches `resmon calibrate` replay on the same data and does not modify data or detector state.
-- [ ] Effective threshold values appear in `/api/v1/health` and the dashboard threshold lines.
-- [ ] Auth and CSRF checks cover every write and preview route.
-- [ ] Migration keeps old data; the table is created with `resmon db init`.
+- [x] Valid values save and apply without a restart. New episodes use the new thresholds.
+- [x] Invalid values return 422 in the error envelope. No partial write happens.
+- [x] Open static episodes close with `manual` on save. Z-score state continues without reset.
+- [x] Reset restores config values and removes the DB row.
+- [x] Preview matches `resmon calibrate` replay on the same data and does not modify data or detector state.
+- [x] Effective threshold values appear in `/api/v1/health` and the dashboard threshold lines.
+- [x] Auth and CSRF checks cover every write and preview route.
+- [x] Migration keeps old data; the table is created with `resmon db init`.
+
+**Implementation note (2026-12-22).** Schema v5 adds `app_settings`; the override row uses key `thresholds`
+with one JSON object of all ten values. Effective precedence is saved UI override > environment > `config.toml`
+> default; `GET /api/v1/thresholds` reports per-value sources (`ui`, `environment`, `config`, `default`) and
+C-04 bounds. `PUT` accepts `{"values": {...}}`, validates the complete set, writes the override and manual
+static closes in one transaction (`end_reason = "manual"` at the newest sample time or request time), then
+updates a shared `ThresholdManager`; the collector applies new rules before its next detection step. Static
+counters reset while z-score windows/episodes stay untouched. `DELETE` removes the row and restores configured
+values; both return `closed_events`. `POST /api/v1/thresholds/preview` accepts `{"values": ..., "window":
+"1h"|"6h"|"24h"|"7d"}` (default `24h`) and uses the shared pure replay in `resmon/replay.py` (also used by
+`resmon calibrate`). All threshold routes are owner-only in auth mode (incl. GET/preview); demo health uses
+fixed built-in sample thresholds. `GET /api/v1/health` reports effective thresholds plus trigger/clear values.
+`config.validate` enforces the same bounds at startup. See `API_SPECIFICATION.md` §4.11, `DATABASE_DESIGN.md`
+§3.2, `DASHBOARD_SPECIFICATION.md` §15, and D-037.
 
 **Commit message after completion:** `Add dashboard threshold editor with history replay`
 
@@ -693,7 +707,7 @@ Planned names and defaults. Confirm exact validation when each phase lands, then
 | 2 | `[alerts.webhook]` `enabled`, `kind`, `timeout_s` | `false`, `"generic"` (`generic`/`slack`/`discord`), `5`. |
 | 2 | `[alerts.email]` `enabled`, `host`, `port`, `username`, `from`, `to`, `use_tls` | `false`, `""`, `587`, `""`, `""`, `[]`, `true`. |
 | 2 | `RESMON_ALERT_WEBHOOK_URL`, `RESMON_SMTP_PASSWORD` | Unset. Secrets. |
-| 3 | Saved threshold override in `app_settings` | DB row, not a config key. Reset returns to config values. |
+| 3 | Saved threshold override in `app_settings` | DB row key `thresholds`, not a config key. Reset returns to config values. Bounds in C-04. |
 | 4 | `[metrics] enabled` | `false`. |
 | 4 | `RESMON_METRICS_TOKEN` | Unset. Secret bearer token for `/metrics`. |
 | 6 | `[forecast] min_samples`, `min_span_hours` | `12`, `1`. |

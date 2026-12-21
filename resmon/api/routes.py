@@ -7,6 +7,7 @@ rendered by ``app.py`` into the single error envelope.
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import sqlite3
@@ -37,8 +38,21 @@ from resmon.api.auth import (
 )
 from resmon.collector.runner import CollectorStatus
 from resmon.config import Config
+from resmon.replay import replay
 from resmon.storage import repository
 from resmon.storage.db import SCHEMA_VERSION, StorageUnavailable, connect, connect_readonly
+from resmon.thresholds import (
+    DEFAULT_PREVIEW_WINDOW,
+    THRESHOLD_WINDOWS_MS,
+    ThresholdManager,
+    apply_values,
+    effective_values,
+    resolve_anomaly_config,
+    resolve_override,
+    settings_payload,
+    validate_proposed,
+    values_from_anomaly,
+)
 
 router = APIRouter(prefix="/api/v1", tags=["resmon"])
 
@@ -127,7 +141,7 @@ async def _json_body(request: Request) -> dict[str, Any]:
 
 
 @contextmanager
-def _alert_write_con(request: Request) -> Iterator[sqlite3.Connection]:
+def _write_con(request: Request) -> Iterator[sqlite3.Connection]:
     """Short write connection for alert management endpoints (never used for samples)."""
     try:
         con = connect(_config(request).storage.path)
@@ -261,13 +275,16 @@ def api_health(request: Request) -> dict[str, Any]:
     latest: dict[str, Any] | None = None
     counts: dict[str, Any] = {}
     storage_ok = True
+    override: dict[str, float | int] | None = None
     try:
         con = connect_readonly(db_path)
         try:
             latest = repository.latest_sample(con)
             counts = repository.table_counts(con)
+            raw_override = repository.get_app_setting_json(con, repository.THRESHOLDS_KEY)
         finally:
             con.close()
+        override = resolve_override(raw_override, config.anomaly)
     except (StorageUnavailable, sqlite3.Error) as exc:
         storage_ok = False
         warnings.append(f"storage: {exc}")
@@ -303,7 +320,8 @@ def api_health(request: Request) -> dict[str, Any]:
 
     size = os.path.getsize(db_path) if os.path.exists(db_path) else 0
     wal = db_path + "-wal"
-    limits = static_limits(config.anomaly)
+    anomaly_config = resolve_anomaly_config(config.anomaly, override)
+    limits = static_limits(anomaly_config)
     return {
         "status": verdict,
         "app_version": request.app.version,
@@ -337,6 +355,10 @@ def api_health(request: Request) -> dict[str, Any]:
             "disk_write_bps": limits["disk_write"],
             "net_sent_bps": limits["net_sent"],
             "net_recv_bps": limits["net_recv"],
+            "trigger_samples": anomaly_config.trigger_samples,
+            "clear_samples": anomaly_config.clear_samples,
+            "clear_margin_pct": anomaly_config.clear_margin_pct,
+            "clear_margin_ratio": anomaly_config.clear_margin_ratio,
         },
         "events": {"total": counts.get("events"), "open": counts.get("open_events")},
         "warnings": warnings,
@@ -653,7 +675,7 @@ async def api_alerts_test(request: Request) -> dict[str, Any]:
             {"allowed": list(repository.ALERT_CHANNELS)},
         )
     limiter.record(client)
-    with _alert_write_con(request) as con:
+    with _write_con(request) as con:
         try:
             delivery = service.send_test(con, channel)
         except AlertsDisabledError as exc:
@@ -695,7 +717,7 @@ async def api_alerts_mute(request: Request) -> dict[str, Any]:
         until_ms = body["until_ms"]
         if isinstance(until_ms, bool) or not isinstance(until_ms, int) or until_ms <= 0:
             raise ApiError(400, "invalid_parameter", "until_ms must be a positive whole number")
-    with _alert_write_con(request) as con:
+    with _write_con(request) as con:
         repository.set_alert_mute(con, muted_until_ms=until_ms, updated_at_ms=now)
         payload = service.settings_payload(con, now_ms=now)
     return {**payload, "ok": True}
@@ -707,7 +729,156 @@ def api_alerts_unmute(request: Request) -> dict[str, Any]:
     _require_owner(request)
     service: AlertService = request.app.state.alerts
     now = service.now_ms()
-    with _alert_write_con(request) as con:
+    with _write_con(request) as con:
         repository.set_alert_mute(con, muted_until_ms=None, updated_at_ms=now)
         payload = service.settings_payload(con, now_ms=now)
     return {**payload, "ok": True}
+
+
+# --------------------------------------------------------------------------------------
+# 12. Threshold editor and history replay (v2 Phase 3)
+# --------------------------------------------------------------------------------------
+
+
+def _threshold_manager(request: Request) -> ThresholdManager:
+    manager: ThresholdManager = request.app.state.thresholds
+    return manager
+
+
+def _threshold_values_body(body: dict[str, Any]) -> dict[str, Any]:
+    values = body.get("values")
+    if not isinstance(values, dict) or not values:
+        raise ApiError(
+            422,
+            "invalid_parameter",
+            "values must be a non-empty object",
+            {"fields": {"values": "must be a non-empty object"}},
+        )
+    return values
+
+
+def _threshold_preview_window(body: dict[str, Any]) -> str:
+    window = body.get("window", DEFAULT_PREVIEW_WINDOW)
+    if not isinstance(window, str) or window not in THRESHOLD_WINDOWS_MS:
+        raise ApiError(
+            400,
+            "invalid_parameter",
+            f"unknown window {window!r}",
+            {"allowed": list(THRESHOLD_WINDOWS_MS)},
+        )
+    return window
+
+
+def _stored_threshold_override(con: sqlite3.Connection, manager: ThresholdManager
+                               ) -> dict[str, float | int] | None:
+    raw = repository.get_app_setting_json(con, repository.THRESHOLDS_KEY)
+    return resolve_override(raw, manager.base_anomaly)
+
+
+@router.get("/thresholds")
+def api_thresholds(request: Request, con: ReadConnection) -> dict[str, Any]:
+    """Effective and configured base thresholds, their sources, and validation bounds."""
+    _require_owner(request)
+    manager = _threshold_manager(request)
+    override = _stored_threshold_override(con, manager)
+    return settings_payload(manager.base_anomaly, manager.base_sources, override)
+
+
+@router.put("/thresholds")
+async def api_thresholds_save(request: Request) -> dict[str, Any]:
+    """Validate, store one override row, close open static episodes, and apply live."""
+    _require_owner(request)
+    body = await _json_body(request)
+    proposed = _threshold_values_body(body)
+    manager = _threshold_manager(request)
+    base_anomaly = manager.base_anomaly
+    base_values = values_from_anomaly(base_anomaly)
+    with _write_con(request) as con:
+        current_override = _stored_threshold_override(con, manager)
+        current_values = effective_values(base_values, current_override)
+        merged, fields = validate_proposed(proposed, base_values=current_values)
+        if fields:
+            raise ApiError(
+                422,
+                "invalid_parameter",
+                "one or more threshold values are invalid",
+                {"fields": fields},
+            )
+        changed = merged != current_values
+        now = _now_ms()
+        closed = repository.apply_thresholds_update(
+            con,
+            values_json=json.dumps(merged, separators=(",", ":")),
+            updated_at_ms=now,
+            close_static=changed,
+            now_ms=now,
+        )
+        manager.set_override(merged)
+    payload = settings_payload(base_anomaly, manager.base_sources, merged)
+    return {**payload, "ok": True, "closed_events": closed}
+
+
+@router.delete("/thresholds")
+def api_thresholds_reset(request: Request) -> dict[str, Any]:
+    """Remove the saved override and restore the configured base values."""
+    _require_owner(request)
+    manager = _threshold_manager(request)
+    base_anomaly = manager.base_anomaly
+    base_values = values_from_anomaly(base_anomaly)
+    with _write_con(request) as con:
+        current_override = _stored_threshold_override(con, manager)
+        current_values = effective_values(base_values, current_override)
+        changed = current_values != base_values
+        now = _now_ms()
+        closed = repository.apply_thresholds_update(
+            con,
+            values_json=None,
+            updated_at_ms=now,
+            close_static=changed,
+            now_ms=now,
+        )
+        manager.set_override(None)
+    payload = settings_payload(base_anomaly, manager.base_sources, None)
+    return {**payload, "ok": True, "closed_events": closed}
+
+
+@router.post("/thresholds/preview")
+async def api_thresholds_preview(request: Request, con: ReadConnection) -> dict[str, Any]:
+    """Replay recorded samples for proposed values; read-only and no detector state change."""
+    _require_owner(request)
+    body = await _json_body(request)
+    proposed = _threshold_values_body(body)
+    window = _threshold_preview_window(body)
+    manager = _threshold_manager(request)
+    base_anomaly = manager.base_anomaly
+    base_values = values_from_anomaly(base_anomaly)
+    current_override = _stored_threshold_override(con, manager)
+    current_values = effective_values(base_values, current_override)
+    merged, fields = validate_proposed(proposed, base_values=current_values)
+    if fields:
+        raise ApiError(
+            422,
+            "invalid_parameter",
+            "one or more threshold values are invalid",
+            {"fields": fields},
+        )
+    now = _now_ms()
+    span_ms = THRESHOLD_WINDOWS_MS[window]
+    from_ms, to_ms = now - span_ms, now
+    rows = list(repository.iter_samples(con, from_ms=from_ms, to_ms=to_ms))
+    current_config = resolve_anomaly_config(base_anomaly, current_override)
+    proposed_config = apply_values(base_anomaly, merged)
+    return {
+        "window": window,
+        "from_ms": from_ms,
+        "to_ms": to_ms,
+        "sample_count": len(rows),
+        "current": {
+            "values": current_values,
+            "episodes": replay(rows, current_config),
+        },
+        "proposed": {
+            "values": merged,
+            "episodes": replay(rows, proposed_config),
+        },
+    }

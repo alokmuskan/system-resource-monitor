@@ -33,8 +33,9 @@ from resmon.collector.runner import (
     SamplingLoop,
     SamplingSession,
 )
-from resmon.config import Config, ConfigError, load_config
+from resmon.config import Config, ConfigError, load_config_with_sources
 from resmon.logging_setup import setup_logging
+from resmon.thresholds import ThresholdManager
 
 log = logging.getLogger("resmon.cli")
 
@@ -198,9 +199,10 @@ def _start_processes(config: Config, write_err: Callable[[str], None]) -> Proces
 def _start_collector(config: Config, *, source: object | None, clock: object | None,
                      write_err: Callable[[str], None], max_ticks: int | None = None,
                      processes: ProcessMonitor | None = None,
-                     alerts: AlertService | None = None) -> SamplingLoop | int:
+                     alerts: AlertService | None = None,
+                     thresholds: ThresholdManager | None = None) -> SamplingLoop | int:
     loop = SamplingLoop(config, source=source, clock=clock, max_ticks=max_ticks,  # type: ignore[arg-type]
-                        processes=processes, alerts=alerts)
+                        processes=processes, alerts=alerts, thresholds=thresholds)
     loop.start()
     loop.ready.wait(timeout=30)
     if loop.error is not None:
@@ -224,7 +226,8 @@ def _stop_collector(loop: SamplingLoop, write_err: Callable[[str], None]) -> int
 
 def _serve(config: Config, collector: CollectorStatus | None,
            write_err: Callable[[str], None], processes: ProcessMonitor | None = None,
-           alerts: AlertService | None = None) -> int:
+           alerts: AlertService | None = None,
+           thresholds: ThresholdManager | None = None) -> int:
     """Run Uvicorn in the main thread; it owns SIGINT/SIGTERM and returns on Ctrl+C."""
     import uvicorn
 
@@ -232,7 +235,8 @@ def _serve(config: Config, collector: CollectorStatus | None,
     from resmon.api.auth import AuthConfigError
 
     try:
-        app = create_app(config, collector=collector, processes=processes, alerts=alerts)
+        app = create_app(config, collector=collector, processes=processes, alerts=alerts,
+                         thresholds=thresholds)
     except AuthConfigError as exc:
         write_err(f"error: {exc}")
         return exc.exit_code
@@ -252,13 +256,15 @@ def _serve(config: Config, collector: CollectorStatus | None,
 
 
 def cmd_run(args: argparse.Namespace, config: Config, *, write_err: Callable[[str], None],
-            clock: object | None = None, source: object | None = None) -> int:
+            clock: object | None = None, source: object | None = None,
+            sources: dict[str, str] | None = None) -> int:
     """Collector thread + dashboard server in one process (DEPLOYMENT.md §4.1)."""
     alerts = AlertService(config)
     dispatcher = AlertDispatcher(alerts) if config.alerts.enabled else None
+    thresholds = ThresholdManager(config, sources=sources)
     processes = _start_processes(config, write_err)
     loop = _start_collector(config, source=source, clock=clock, write_err=write_err,
-                            processes=processes, alerts=alerts)
+                            processes=processes, alerts=alerts, thresholds=thresholds)
     if isinstance(loop, int):
         if processes is not None:
             processes.stop()
@@ -266,7 +272,8 @@ def cmd_run(args: argparse.Namespace, config: Config, *, write_err: Callable[[st
     if dispatcher is not None:
         dispatcher.start()
     try:
-        server_rc = _serve(config, loop.status, write_err, processes, alerts=alerts)
+        server_rc = _serve(config, loop.status, write_err, processes, alerts=alerts,
+                           thresholds=thresholds)
     finally:
         collector_rc = _stop_collector(loop, write_err)
         if dispatcher is not None:
@@ -309,14 +316,16 @@ def cmd_collect(args: argparse.Namespace, config: Config, *, write_err: Callable
 
 
 def cmd_serve(args: argparse.Namespace, config: Config, *,
-              write_err: Callable[[str], None]) -> int:
+              write_err: Callable[[str], None],
+              sources: dict[str, str] | None = None) -> int:
     """Dashboard over an existing database, no collector (DEPLOYMENT.md §4.3)."""
     if not Path(config.storage.path).is_file():
         write_err(f"warning: {config.storage.path} does not exist yet; "
                   "run 'resmon run' or 'resmon collect' to record data")
+    thresholds = ThresholdManager(config, sources=sources)
     processes = _start_processes(config, write_err)
     try:
-        return _serve(config, None, write_err, processes)
+        return _serve(config, None, write_err, processes, thresholds=thresholds)
     finally:
         if processes is not None:
             processes.stop()
@@ -618,7 +627,7 @@ def main(
         "api.expose_processes": getattr(args, "processes", None),
     }
     try:
-        config, warnings = load_config(args.config, overrides)
+        config, warnings, sources = load_config_with_sources(args.config, overrides)
     except ConfigError as exc:
         write_err(f"error: {exc}")
         return exc.exit_code
@@ -635,7 +644,8 @@ def main(
     if args.command == "calibrate":
         return cmd_calibrate(args, config, write=write, write_err=write_err)
     if args.command == "run":
-        return cmd_run(args, config, write_err=write_err, clock=clock, source=source)
+        return cmd_run(args, config, write_err=write_err, clock=clock, source=source,
+                       sources=sources)
     if args.command == "collect":
         return cmd_collect(args, config, write_err=write_err, clock=clock, source=source)
-    return cmd_serve(args, config, write_err=write_err)
+    return cmd_serve(args, config, write_err=write_err, sources=sources)

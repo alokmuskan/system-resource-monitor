@@ -291,7 +291,7 @@ def test_schema_v4_migration_keeps_samples_and_events(tmp_path: Any) -> None:
 
     con = connect(path)
     try:
-        assert con.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 4
+        assert con.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 5
         assert repository.table_counts(con)["samples"] == 1
         assert repository.get_event(con, event_id) is not None
         assert quick_check(con) == []

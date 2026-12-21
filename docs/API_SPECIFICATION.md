@@ -198,7 +198,7 @@ in the same point always agree.
 
 | Code | HTTP | When |
 |---|---|---|
-| `invalid_parameter` | 400 / 422 | Wrong type, out of range, unknown enum value (including FastAPI's own validation, remapped by an exception handler) |
+| `invalid_parameter` | 400 / 422 | Wrong type, out of range, unknown enum value (including FastAPI's own validation, remapped by an exception handler), or invalid threshold values in a `PUT /api/v1/thresholds` / preview request (422 with `details.fields`) |
 | `invalid_range` | 400 | `from >= to`, or a range so large it exceeds the retention window by more than one allowed multiple |
 | `alerts_disabled` | 400 | Alert delivery is off (`alerts.enabled = false`), so no test can be sent |
 | `channel_not_configured` | 400 | The chosen channel is disabled or missing its required settings |
@@ -241,7 +241,7 @@ which is the opposite of what a monitoring UI needs.)
     "metric_errors": 0
   },
   "storage": {
-    "schema_version": 1,
+    "schema_version": 5,
     "writable": true,
     "size_bytes": 41263104,
     "last_prune_ts_ms": 1792282800000
@@ -256,7 +256,11 @@ which is the opposite of what a monitoring UI needs.)
     "disk_read_bps": 20971520.0,
     "disk_write_bps": 20971520.0,
     "net_sent_bps": 5242880.0,
-    "net_recv_bps": 5242880.0
+    "net_recv_bps": 5242880.0,
+    "trigger_samples": 3,
+    "clear_samples": 5,
+    "clear_margin_pct": 5.0,
+    "clear_margin_ratio": 0.2
   },
   "warnings": []
 }
@@ -270,7 +274,7 @@ which is the opposite of what a monitoring UI needs.)
 | `collector.samples_written`, `samples_skipped`, `write_errors`, `metric_errors` | integer | Per-process counters for the current run; all `0` in `serve` mode. They intentionally reset on restart — cumulative history belongs in the database (`collector_runs`), not in a health payload |
 | `last_sample_age_ms` | integer \| null | `null` if there are no samples at all |
 | `metrics_available.*` | `ok` \| `unavailable` \| `unsupported` \| `access_denied` \| `error` | Derived from the latest sample plus the run's platform; `unsupported` (e.g. macOS disk I/O, L-06) is expected and does **not** degrade health |
-| `thresholds` | object | **Read-only** static thresholds in force (P-12…P-17), so the UI can state them without hardcoding. Not writable in v1 |
+| `thresholds` | object | Effective threshold values in force (P-12…P-21), including a saved dashboard override (v2 Phase 3), so the UI can state them and draw limit lines without hardcoding. Edit them through `/api/v1/thresholds`; this field is read-only |
 | `warnings` | array of strings | Human-readable, displayable as-is, e.g. `"disk I/O unsupported on this platform"` |
 
 `storage.size_bytes` is the database file size (not including `-wal`).
@@ -530,8 +534,9 @@ password is set (minimum 8 characters), access uses one of four modes returned b
 - In `demo` mode, `/api/v1/system` returns fictional host facts (`host: "demo-node"`, `demo: true`), and
   `/api/v1/processes` returns fictional `demo-*` processes. Real host names, paths, database rows, and process
   names are never read for guest requests.
-- When auth is enabled, all `/api/v1/alerts` paths require the `owner` mode, including `GET`. Guests in `demo`
-  and `locked` modes get `401 unauthorized` without alert settings or history.
+- When auth is enabled, all `/api/v1/alerts` and `/api/v1/thresholds` paths require the `owner` mode, including
+  `GET` and preview. Guests in `demo` and `locked` modes get `401 unauthorized` without alert settings, history,
+  real threshold values, or replay results.
 
 ### 4.10 Alert delivery management (v2 Phase 2)
 
@@ -603,6 +608,111 @@ Otherwise `400 invalid_parameter`. Success returns the full `GET /api/v1/alerts`
 **`DELETE /api/v1/alerts/mute`**
 
 Clears the mute and returns the full settings payload plus `"ok": true`.
+
+### 4.11 Threshold editor and history replay (v2 Phase 3)
+
+The owner can edit the ten static/hysteresis settings from the dashboard: CPU percent, memory percent,
+disk read/write bytes/s, network sent/received bytes/s, trigger samples, clear samples, clear margin percent,
+and clear margin ratio. Z-score settings stay in the configuration file. All four routes are owner-only in auth
+mode (including GET and preview in `demo` and `locked` modes); writes also need `X-Resmon-CSRF`.
+
+**Precedence and sources.** Effective value order is saved dashboard override > environment > `config.toml` >
+built-in default. No environment key exists for these ten values in this phase, so the base source is
+`environment`, `config`, or `default`; a value stored in the override row reports `ui`. A stored override is one
+JSON object in `app_settings` under key `thresholds`.
+
+**Validation bounds (422 `invalid_parameter` with `details.fields` on failure).** Percent thresholds are greater
+than 0 and at most 100. Rate thresholds are greater than 0 and at most 10 GiB/s (C-01). Trigger and clear samples
+are whole numbers from 1 to 100. Clear margin percent is 0 to 50 and less than every percent threshold. Clear
+margin ratio is 0 to 0.99. Unknown keys and non-numeric values are rejected. Invalid requests write nothing and
+keep the old effective values.
+
+**`GET /api/v1/thresholds`**
+
+```json
+{
+  "effective": {
+    "cpu_percent": 70.0, "memory_percent": 90.0,
+    "disk_read_bps": 10485760.0, "disk_write_bps": 20971520.0,
+    "net_sent_bps": 5242880.0, "net_recv_bps": 5242880.0,
+    "trigger_samples": 3, "clear_samples": 5,
+    "clear_margin_pct": 5.0, "clear_margin_ratio": 0.2
+  },
+  "base": {
+    "cpu_percent": 85.0, "memory_percent": 90.0,
+    "disk_read_bps": 20971520.0, "disk_write_bps": 20971520.0,
+    "net_sent_bps": 5242880.0, "net_recv_bps": 5242880.0,
+    "trigger_samples": 3, "clear_samples": 5,
+    "clear_margin_pct": 5.0, "clear_margin_ratio": 0.2
+  },
+  "override": {"cpu_percent": 70.0, "memory_percent": 90.0,
+               "disk_read_bps": 10485760.0, "disk_write_bps": 20971520.0,
+               "net_sent_bps": 5242880.0, "net_recv_bps": 5242880.0,
+               "trigger_samples": 3, "clear_samples": 5,
+               "clear_margin_pct": 5.0, "clear_margin_ratio": 0.2},
+  "sources": {"cpu_percent": "ui", "memory_percent": "ui",
+              "disk_read_bps": "ui", "disk_write_bps": "ui",
+              "net_sent_bps": "ui", "net_recv_bps": "ui",
+              "trigger_samples": "ui", "clear_samples": "ui",
+              "clear_margin_pct": "ui", "clear_margin_ratio": "ui"},
+  "bounds": {
+    "cpu_percent": {"min": 0, "max": 100, "min_exclusive": true, "unit": "%", "type": "number"},
+    "trigger_samples": {"min": 1, "max": 100, "min_exclusive": false, "unit": "samples", "type": "integer"},
+    "clear_margin_pct": {"min": 0, "max": 50, "min_exclusive": false, "unit": "%", "type": "number",
+                         "must_be_less_than": ["cpu_percent", "memory_percent"]}
+  }
+}
+```
+
+`override` is `null` when no saved override exists. `bounds` contains one entry per editable value; the example
+shows three entries for brevity. A corrupt or invalid stored override is ignored and `override` is `null`.
+
+**`PUT /api/v1/thresholds`**
+
+JSON body is `{"values": {...}}` with a non-empty object; it may contain all ten values or a subset. Proposed
+values merge over the current effective values, are validated as one set, then saved as the complete effective
+override. Success returns the `GET` payload plus `"ok": true` and `"closed_events": N`. When any effective
+value changed, every open `static_threshold` episode closes in the same transaction with `end_reason = "manual"`
+and `ended_at_ms` at the newest stored sample time (or the request time when no samples exist); open z-score
+episodes stay open. The live collector applies the new rules before its next detection step without a restart;
+static trigger/clear counters reset and z-score windows stay untouched. Saving identical values stores the
+override row without closing episodes. Saving with validation errors returns `422 invalid_parameter` and
+`details.fields` mapping each field to a plain message, with no DB write and no live change.
+
+**`DELETE /api/v1/thresholds`**
+
+Deletes the `thresholds` override row and restores the configured base values. Returns the `GET` payload plus
+`"ok": true` and `"closed_events": N`. Resetting to different effective values closes open static episodes with
+`manual` and applies the base rules live in the same way as `PUT`. A missing override row is not an error.
+
+**`POST /api/v1/thresholds/preview`**
+
+JSON body is `{"values": {...}, "window": "1h"|"6h"|"24h"|"7d"}`. `values` has the same rules as `PUT`
+(proposed values merged over current effective values); `window` defaults to `24h`. Unknown windows return
+`400 invalid_parameter` with `allowed`. Invalid values return `422 invalid_parameter` with `details.fields`.
+
+The route opens a read-only SQLite connection and replays stored samples in the window through the same pure
+replay function used by `resmon calibrate` (extracted to `resmon/replay.py`). It never writes data and does not
+touch live detector state. Response:
+
+```json
+{
+  "window": "24h",
+  "from_ms": 1792286413000,
+  "to_ms": 1792372813000,
+  "sample_count": 17280,
+  "current": {"values": {"cpu_percent": 85.0, "...": "..."},
+              "episodes": {"cpu": 0, "memory": 0, "disk_read": 2,
+                           "disk_write": 0, "net_sent": 0, "net_recv": 0}},
+  "proposed": {"values": {"cpu_percent": 70.0, "...": "..."},
+               "episodes": {"cpu": 3, "memory": 0, "disk_read": 2,
+                            "disk_write": 0, "net_sent": 0, "net_recv": 0}}
+}
+```
+
+`episodes` counts static-threshold episodes per metric that each configuration would raise over the returned
+`[from_ms, to_ms]` range. `current.values` are the effective values before the proposal; `proposed.values` are
+the complete proposed effective set. The preview window is bounded to 7 days by the allowed `window` values.
 
 ---
 

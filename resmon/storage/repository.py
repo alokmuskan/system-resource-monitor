@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import json
+import logging
 import math
 import sqlite3
 from collections.abc import Iterator
@@ -20,6 +21,8 @@ from resmon.collector.metrics import Reading
 DAY_MS = 86_400_000
 PRUNE_CHUNK = 20_000
 DETAIL_MAX_BYTES = 4096
+
+log = logging.getLogger("resmon.storage")
 
 METRICS: tuple[str, ...] = ("cpu", "memory", "disk_read", "disk_write", "net_sent", "net_recv")
 RULES: tuple[str, ...] = ("static_threshold", "zscore")
@@ -835,3 +838,92 @@ def set_alert_mute(con: sqlite3.Connection, *, muted_until_ms: int | None, updat
             """,
             (muted_until_ms, updated_at_ms),
         )
+
+
+# --------------------------------------------------------------------------------------
+# Application settings (v2 Phase 3: saved threshold override)
+# --------------------------------------------------------------------------------------
+
+THRESHOLDS_KEY = "thresholds"
+
+
+def get_app_setting(con: sqlite3.Connection, key: str) -> str | None:
+    row = con.execute("SELECT value FROM app_settings WHERE key = ?", (key,)).fetchone()
+    return None if row is None else str(row[0])
+
+
+def get_app_setting_json(con: sqlite3.Connection, key: str) -> Any:
+    """Parsed JSON value of ``key``, or ``None`` when absent or unreadable."""
+    text = get_app_setting(con, key)
+    if text is None:
+        return None
+    try:
+        return json.loads(text)
+    except ValueError:
+        log.warning("ignoring app_settings row %s: value is not valid JSON", key)
+        return None
+
+
+def set_app_setting(con: sqlite3.Connection, key: str, value: str, updated_at_ms: int) -> None:
+    with con:
+        con.execute(
+            """
+            INSERT INTO app_settings (key, value, updated_at_ms)
+            VALUES (?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET
+                value = excluded.value,
+                updated_at_ms = excluded.updated_at_ms
+            """,
+            (key, value, updated_at_ms),
+        )
+
+
+def delete_app_setting(con: sqlite3.Connection, key: str) -> int:
+    with con:
+        return int(con.execute("DELETE FROM app_settings WHERE key = ?", (key,)).rowcount)
+
+
+def apply_thresholds_update(
+    con: sqlite3.Connection,
+    *,
+    values_json: str | None,
+    updated_at_ms: int,
+    close_static: bool,
+    now_ms: int,
+) -> int:
+    """One transaction: store/remove the thresholds override and close open static episodes.
+
+    ``values_json=None`` deletes the override row (reset). When ``close_static`` is true,
+    every open ``static_threshold`` episode closes with ``end_reason = 'manual'`` at the newest
+    stored sample time (or ``now_ms`` when the database has no samples). Z-score opens stay
+    open. Returns the number of closed event rows.
+    """
+    with con:
+        if values_json is None:
+            con.execute("DELETE FROM app_settings WHERE key = ?", (THRESHOLDS_KEY,))
+        else:
+            con.execute(
+                """
+                INSERT INTO app_settings (key, value, updated_at_ms)
+                VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    value = excluded.value,
+                    updated_at_ms = excluded.updated_at_ms
+                """,
+                (THRESHOLDS_KEY, values_json, updated_at_ms),
+            )
+        if not close_static:
+            return 0
+        cur = con.execute(
+            """
+            UPDATE anomaly_events
+               SET ended_at_ms = MAX(
+                       started_at_ms,
+                       COALESCE((SELECT MAX(ts_ms) FROM samples), ?)
+                   ),
+                   end_reason = 'manual'
+             WHERE rule = 'static_threshold' AND ended_at_ms IS NULL
+            """,
+            (now_ms,),
+        )
+        return int(cur.rowcount)

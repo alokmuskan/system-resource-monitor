@@ -10,6 +10,37 @@ labelled explicitly, because a version number that implies working software when
 
 ## [Unreleased]
 
+### Added — v2 Phase 3: dashboard threshold editor with history replay
+
+- **Threshold editor:** new full-width **Thresholds** panel on the dashboard with all ten editable static/hysteresis
+  values: CPU and memory percent, disk read/write and network sent/received rates (shown in MiB/s), trigger and
+  clear samples, clear margin percent, and clear margin ratio. It shows the source of each value, inline field
+  errors, a visible pre-save warning about closing open static episodes, a Preview button with window select
+  (`1h`, `6h`, `24h` default, `7d`), Save, and Reset. After a save or reset, `/health` and chart limit lines use the
+  new effective values.
+- **Persistence and precedence:** schema version 5 adds `app_settings` (`key`, JSON `value`, `updated_at_ms`).
+  The override row uses key `thresholds`; effective precedence is saved UI override > environment > `config.toml`
+  > built-in default. Reset deletes the row. Old databases migrate automatically with all rows intact.
+- **Validation:** percent thresholds `> 0` and at most 100; rate thresholds `> 0` and at most 10 GiB/s (C-01);
+  trigger/clear samples `1..100`; clear margin percent `0..50` and below every percent threshold; clear margin
+  ratio `0..0.99`. Invalid `PUT` or preview values return `422 invalid_parameter` with `details.fields` and write
+  nothing. Startup config validation applies the same bounds.
+- **Live application:** a valid save writes the override row and closes open `static_threshold` episodes with
+  `end_reason = "manual"` in one transaction, then updates the shared `ThresholdManager`. The collector applies
+  the new rules before its next detection step without a restart; static trigger/clear counters reset and z-score
+  windows and open z-score episodes stay untouched.
+- **History replay API:** `GET /api/v1/thresholds`, `PUT /api/v1/thresholds`, `DELETE /api/v1/thresholds`, and
+  `POST /api/v1/thresholds/preview`. Preview uses a read-only connection and the shared replay function extracted
+  to `resmon/replay.py` (also used by `resmon calibrate`), returning current vs. proposed static episode counts
+  per metric, window, and sample count. All four routes are owner-only in auth mode (incl. GET/preview) and
+  writes need `X-Resmon-CSRF`; demo guests see only an owner sign-in note and fixed demo thresholds in `/health`.
+- **`GET /api/v1/health`:** effective thresholds now include the saved override and add `trigger_samples`,
+  `clear_samples`, `clear_margin_pct`, and `clear_margin_ratio`.
+- **Tests:** `tests/test_thresholds.py` adds 8 tests for bounds, source precedence, schema v5 migration, detector
+  manual close/z-score preservation, collector live apply, preview replay parity and read-only behavior, API
+  validation/save/reset, demo/locked/auth/CSRF, and corrupt override handling. Full suite: 190 passed;
+  `ruff check` clean.
+
 ### Added — v2 Phase 2: webhook and email alert delivery
 
 - **Outbound alert delivery:** optional webhook (HTTP `POST`, JSON, 5 s timeout) and SMTP email channels that
@@ -72,7 +103,8 @@ labelled explicitly, because a version number that implies working software when
 
 - **v2 feature roadmap:** [`docs/ROADMAP_V2.md`](ROADMAP_V2.md) defines 10 planned phases with settings,
   security rules, and acceptance checklists. Phases 1 and 2 are now implemented; the other phases are still
-  planned. The roadmap is also linked from `README.md` and the specification.
+  planned. Phases 1, 2, and 3 are now implemented; the other phases are still planned. The roadmap is also linked
+  from `README.md` and the specification.
 
 ---
 

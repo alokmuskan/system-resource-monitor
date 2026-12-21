@@ -19,6 +19,8 @@ Schema version history (``PRAGMA user_version``):
   Older rows keep ``NULL`` there, which the API and charts show as "no data", never as 0.
 * ``4`` — v2 Phase 2 alert delivery tables (``alert_deliveries`` and ``alert_state``).
   Existing rows stay unchanged; the migration only creates the new tables.
+* ``5`` — v2 Phase 3 ``app_settings`` key/value table (saved threshold overrides).
+  Existing rows stay unchanged; the migration only creates the new table.
 """
 
 from __future__ import annotations
@@ -29,7 +31,7 @@ from pathlib import Path
 
 log = logging.getLogger("resmon.storage.db")
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 # Columns added in v3, as (name, SQL type). Applied with ALTER TABLE when missing.
 SAMPLE_COLUMNS_V3: tuple[tuple[str, str], ...] = (
@@ -123,6 +125,13 @@ _DDL = (
         updated_at_ms   INTEGER NOT NULL
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS app_settings (
+        key           TEXT    PRIMARY KEY,
+        value         TEXT    NOT NULL,
+        updated_at_ms INTEGER NOT NULL
+    )
+    """,
     "CREATE INDEX IF NOT EXISTS idx_events_started ON anomaly_events (started_at_ms)",
     "CREATE INDEX IF NOT EXISTS idx_events_metric_ts ON anomaly_events (metric, started_at_ms)",
     (
@@ -148,7 +157,10 @@ _DDL = (
     ),
 )
 
-REQUIRED_TABLES = ("samples", "anomaly_events", "collector_runs", "alert_deliveries", "alert_state")
+REQUIRED_TABLES = (
+    "samples", "anomaly_events", "collector_runs", "alert_deliveries", "alert_state",
+    "app_settings",
+)
 
 
 class StorageUnavailable(Exception):
@@ -203,8 +215,8 @@ def init_schema(con: sqlite3.Connection) -> None:
     version = con.execute("PRAGMA user_version").fetchone()[0]
     tables = _tables(con)
     if version == SCHEMA_VERSION and all(name in tables for name in REQUIRED_TABLES):
-        # Trust the version only if the v4 tables and v3 columns are really there (a pre-release
-        # build could have written the same version with a different column set).
+        # Trust the version only if the v5 table, v4 columns and v3 columns are really there (a
+        # pre-release build could have written the same version with a different column set).
         columns = {row[1] for row in con.execute("PRAGMA table_info(samples)")}
         delivery_columns = {row[1] for row in con.execute("PRAGMA table_info(alert_deliveries)")}
         if (

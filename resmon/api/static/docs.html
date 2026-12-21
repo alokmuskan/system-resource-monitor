@@ -396,6 +396,7 @@ level = "INFO"</code></pre>
           <li>Retention <code>0</code>: pruning is disabled for that table.</li>
           <li><code>alerts.cooldown_minutes</code> below 0, <code>min_severity</code> not <code>warning</code>/<code>critical</code>, or an unknown webhook <code>kind</code>: exit 2 at startup.</li>
           <li><code>alerts.webhook.timeout_s</code> at or below 0, <code>alerts.email.port</code> outside 1–65535, or an empty <code>to</code> entry: exit 2 at startup.</li>
+          <li>Anomaly percent threshold outside 0–100, rate threshold outside 0–10 GiB/s, trigger/clear samples outside 1–100, clear margin percent outside 0–50 or not below every percent threshold, or clear margin ratio outside 0–0.99: exit 2 at startup.</li>
         </ul>
         <div class="callout">
           <svg class="callout-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>
@@ -428,6 +429,7 @@ level = "INFO"</code></pre>
               <tr><td>Top processes</td><td>Opt-in. Top programs by CPU and by memory, with PID, CPU % and memory. Scanned in the background, not per request.</td></tr>
               <tr><td>Anomaly events</td><td>Episodes in the selected window. Select a row for trigger statistics, baseline values, end reason and responsible processes.</td></tr>
               <tr><td>Alert delivery</td><td>Channel status, non-secret details, delivery history, <strong>Send test</strong>, <strong>Mute for 1 hour</strong> and <strong>Clear mute</strong>. Needs owner login in auth mode; demo guests see only an owner sign-in note.</td></tr>
+              <tr><td>Thresholds</td><td>Edit the ten static and hysteresis threshold values, see the source of each value, validate inline, preview the effect on recorded history (1 h, 6 h, 24 h, or 7 days), Save, or Reset. Needs owner login in auth mode; demo guests see only an owner sign-in note.</td></tr>
               <tr><td>Window statistics</td><td>Min, average, p95, max and sample count per metric, plus downloads for the selected window.</td></tr>
             </tbody>
           </table>
@@ -441,6 +443,7 @@ level = "INFO"</code></pre>
           <li><strong>Alerts:</strong> asks the browser for permission and shows a desktop notification when a new episode opens. Nothing leaves the machine.</li>
           <li><strong>Report:</strong> prints the page or saves it as a PDF using the browser print dialog.</li>
           <li><strong>Alert delivery:</strong> in the panel, send a test message to a ready channel, mute delivery for 1 hour, or clear the mute. Channel setup stays in <code>config.toml</code> and environment variables.</li>
+          <li><strong>Thresholds:</strong> edit static and hysteresis limits, preview recorded history (last 24 h by default), save the override, or reset to configured values. Saving closes open static-threshold episodes with end reason <code>manual</code> and resets trigger/clear counters; z-score state continues.</li>
           <li><strong>Status bar:</strong> collector state, interval, samples written and stored, database size, collector CPU cost, event counts and warnings.</li>
         </ul>
         <p>
@@ -594,6 +597,10 @@ level = "INFO"</code></pre>
               <tr><td><span class="method">POST</span> <code>/api/v1/alerts/test</code></td><td>Send a test message to a ready channel. Owner only when auth is on; limited to 5 per client per 60 s.</td></tr>
               <tr><td><span class="method">POST</span> <code>/api/v1/alerts/mute</code></td><td>Mute delivery from <code>{"minutes": 60}</code> or <code>{"until_ms": ...}</code>. Owner only when auth is on; needs CSRF.</td></tr>
               <tr><td><span class="method">DELETE</span> <code>/api/v1/alerts/mute</code></td><td>Clear the mute. Owner only when auth is on; needs CSRF.</td></tr>
+              <tr><td><span class="method">GET</span> <code>/api/v1/thresholds</code></td><td>Effective and configured base thresholds, the source of each value (<code>ui</code>, <code>environment</code>, <code>config</code>, or <code>default</code>), and validation bounds. Owner only when auth is on.</td></tr>
+              <tr><td><span class="method">PUT</span> <code>/api/v1/thresholds</code></td><td>Validate and save an override from <code>{"values": {...}}</code>, close open static episodes with end reason <code>manual</code>, and apply live. Returns the effective settings plus <code>closed_events</code>. Owner only when auth is on; needs CSRF.</td></tr>
+              <tr><td><span class="method">DELETE</span> <code>/api/v1/thresholds</code></td><td>Remove the saved override and restore configured values. Owner only when auth is on; needs CSRF.</td></tr>
+              <tr><td><span class="method">POST</span> <code>/api/v1/thresholds/preview</code></td><td>Read-only replay of recorded samples for proposed values over <code>1h</code>, <code>6h</code>, <code>24h</code> (default), or <code>7d</code>. Returns current vs. proposed static episode counts per metric. Owner only when auth is on; needs CSRF.</td></tr>
             </tbody>
           </table>
         </div>
@@ -635,8 +642,9 @@ curl "http://127.0.0.1:8000/api/v1/export?from=1700000000000&amp;to=170000060000
             <code>RESMON_SESSION_SECRET</code>, and <code>RESMON_PUBLIC_DEMO=sample</code>: visitors get fixed
             sample data and a read-only demo, and the owner signs in at <code>/login</code> for real data. With auth
             on, <code>/api/docs</code> and <code>/openapi.json</code> need owner login. Alert management routes
-            (<code>/api/v1/alerts*</code>) also need owner login, including GET, and writes need
-            <code>X-Resmon-CSRF</code>. Swagger UI loads its JavaScript and CSS from a CDN, so it needs internet
+            (<code>/api/v1/alerts*</code>) and threshold routes (<code>/api/v1/thresholds*</code>) also need owner
+            login, including GET and preview, and writes need <code>X-Resmon-CSRF</code>. Swagger UI loads its
+            JavaScript and CSS from a CDN, so it needs internet
             access; the rest of the site loads no external assets. Outbound alert calls happen only when alert
             delivery is enabled and configured.
           </p>

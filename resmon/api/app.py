@@ -34,6 +34,7 @@ from resmon.api.routes import ApiError, router
 from resmon.collector.processes import ProcessMonitor
 from resmon.collector.runner import CollectorStatus, host_facts
 from resmon.config import Config
+from resmon.thresholds import ThresholdManager
 
 log = logging.getLogger("resmon.api")
 
@@ -111,10 +112,12 @@ def create_app(
     demo: DemoData | None = None,
     alerts: AlertService | None = None,
     alert_test_limiter: AlertTestLimiter | None = None,
+    thresholds: ThresholdManager | None = None,
 ) -> FastAPI:
     config = config or Config()
     auth = auth if auth is not None else AuthManager.from_env()
     alert_service = alerts if alerts is not None else AlertService(config)
+    threshold_manager = thresholds if thresholds is not None else ThresholdManager(config)
     demo_enabled = bool(auth.enabled and config.api.public_demo == "sample")
     demo_obj = demo if demo is not None else (DemoData(config) if demo_enabled else None)
     docs = config.api.docs_enabled
@@ -132,6 +135,7 @@ def create_app(
     app.state.processes = processes
     app.state.auth = auth
     app.state.alerts = alert_service
+    app.state.thresholds = threshold_manager
     app.state.alert_test_limiter = alert_test_limiter or AlertTestLimiter(
         clock=lambda: alert_service.now_ms() / 1000.0
     )

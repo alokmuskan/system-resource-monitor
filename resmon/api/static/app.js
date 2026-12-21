@@ -58,6 +58,25 @@
     alertLoadFailed: false,
     alertHistoryFailed: false,
     alertsSeq: 0,
+    thresholdData: null,
+    thresholdsLoadFailed: false,
+    thresholdsBusy: false,
+    thresholdsSeq: 0,
+    thresholdFieldErrors: {},
+    thresholdPreview: null,
+  };
+  const THRESHOLD_RATE_KEYS = new Set([
+    "disk_read_bps", "disk_write_bps", "net_sent_bps", "net_recv_bps",
+  ]);
+  const THRESHOLD_PREVIEW_METRICS = [
+    "cpu", "memory", "disk_read", "disk_write", "net_sent", "net_recv",
+  ];
+  const THRESHOLD_SOURCE_LABEL = {
+    ui: "saved override",
+    environment: "environment",
+    config: "config.toml",
+    cli: "command line",
+    default: "built-in default",
   };
 
   // ---------------------------------------------------------------- formatting (only place /1024)
@@ -652,6 +671,7 @@
     }
     renderNotifyButton();
     renderAlerts();
+    renderThresholds();
   }
 
   async function loadAuth() {
@@ -936,6 +956,269 @@
     if (r.ok) setAlertAction("Mute cleared.");
     else setAlertAction(`Clear mute failed: ${alertErrorText(r, "could not clear the mute")}.`, true);
     renderAlerts();
+  }
+
+  // ---------------------------------------------------------------- threshold editor management
+  function setThresholdAction(text, isError = false) {
+    const el = $("#thresholds-action");
+    if (!el) return;
+    if (!text) {
+      el.hidden = true;
+      el.textContent = "";
+      el.classList.remove("error");
+      return;
+    }
+    el.textContent = text;
+    el.classList.toggle("error", Boolean(isError));
+    el.hidden = false;
+  }
+
+  function thresholdRequest(method, path, body) {
+    return alertRequest(method, path, body);
+  }
+
+  function setThresholdFieldErrors(fields) {
+    const errors = fields || {};
+    for (const input of document.querySelectorAll("input[data-threshold]")) {
+      const key = input.dataset.threshold;
+      const error = errors[key] || "";
+      const el = document.querySelector(`[data-error-for="${key}"]`);
+      if (el) el.textContent = error;
+      if (error) input.setAttribute("aria-invalid", "true");
+      else input.removeAttribute("aria-invalid");
+    }
+  }
+
+  function formatThresholdInput(key, value) {
+    if (value == null) return "";
+    if (THRESHOLD_RATE_KEYS.has(key)) {
+      const mib = Number(value) / MIB;
+      return String(Number(mib.toPrecision(10)));
+    }
+    return String(value);
+  }
+
+  function fillThresholdForm(data) {
+    if (!data || !data.effective) return;
+    for (const input of document.querySelectorAll("input[data-threshold]")) {
+      const key = input.dataset.threshold;
+      input.value = formatThresholdInput(key, data.effective[key]);
+      const source = document.querySelector(`[data-source-for="${key}"]`);
+      if (source) {
+        const label = THRESHOLD_SOURCE_LABEL[(data.sources || {})[key]] || "unknown";
+        source.textContent = `source: ${label}`;
+      }
+    }
+  }
+
+  function collectThresholdValues() {
+    const values = {};
+    for (const input of document.querySelectorAll("input[data-threshold]")) {
+      const key = input.dataset.threshold;
+      const raw = input.value.trim();
+      if (raw === "") { values[key] = null; continue; }
+      const n = Number(raw);
+      if (!Number.isFinite(n)) { values[key] = null; continue; }
+      values[key] = THRESHOLD_RATE_KEYS.has(key) ? n * MIB : n;
+    }
+    return values;
+  }
+
+  function thresholdErrorFields(r) {
+    return (r && r.body && r.body.error && r.body.error.details
+      && r.body.error.details.fields) || {};
+  }
+
+  function renderThresholdPreview() {
+    const wrap = $("#threshold-preview-wrap");
+    const meta = $("#threshold-preview-meta");
+    const empty = $("#threshold-preview-empty");
+    const table = $("#threshold-preview-table");
+    if (!wrap || !meta || !empty || !table) return;
+    const p = state.thresholdPreview;
+    if (!p) { wrap.hidden = true; return; }
+    wrap.hidden = false;
+    const tbody = $("#threshold-preview-table tbody");
+    meta.textContent = `last ${p.window} · ${p.sample_count} sample${p.sample_count === 1 ? "" : "s"}`;
+    if (!p.sample_count) {
+      table.hidden = true;
+      empty.textContent = "No samples in this window. Nothing was changed.";
+      empty.hidden = false;
+      if (tbody) tbody.replaceChildren();
+      return;
+    }
+    empty.hidden = true;
+    table.hidden = false;
+    const current = (p.current && p.current.episodes) || {};
+    const proposed = (p.proposed && p.proposed.episodes) || {};
+    const rows = THRESHOLD_PREVIEW_METRICS.map((metric) => {
+      const tr = document.createElement("tr");
+      const cells = [
+        METRIC_LABEL[metric],
+        String(current[metric] ?? 0),
+        String(proposed[metric] ?? 0),
+      ];
+      cells.forEach((text, index) => {
+        const td = document.createElement("td");
+        td.textContent = text;
+        if (index > 0) td.className = "num";
+        tr.appendChild(td);
+      });
+      return tr;
+    });
+    if (tbody) tbody.replaceChildren(...rows);
+  }
+
+  function renderThresholds() {
+    const meta = $("#thresholds-meta");
+    const demoNote = $("#thresholds-demo-note");
+    const content = $("#thresholds-content");
+    const form = $("#thresholds-form");
+    if (!meta || !demoNote || !content || !form) return;
+    const mode = state.auth ? state.auth.mode : "open";
+    const restricted = mode === "demo" || mode === "locked";
+    demoNote.hidden = !restricted;
+    content.hidden = restricted;
+    if (restricted) {
+      meta.textContent = "owner only";
+      return;
+    }
+    const data = state.thresholdData;
+    const loadError = $("#thresholds-load-error");
+    if (loadError) loadError.hidden = !state.thresholdsLoadFailed;
+    const ready = Boolean(data) && !state.thresholdsLoadFailed;
+    meta.textContent = data
+      ? (data.override ? "saved override active" : "configured values")
+      : (state.thresholdsLoadFailed ? "unavailable" : "loading…");
+    for (const input of form.querySelectorAll("input[data-threshold]")) {
+      input.disabled = state.thresholdsBusy || !ready;
+    }
+    for (const button of form.querySelectorAll("button")) {
+      button.disabled = state.thresholdsBusy || !ready;
+    }
+    const select = $("#threshold-preview-window");
+    if (select) select.disabled = state.thresholdsBusy || !ready;
+    renderThresholdPreview();
+  }
+
+  async function loadThresholds() {
+    const mode = state.auth ? state.auth.mode : "open";
+    if (mode === "demo" || mode === "locked") {
+      renderThresholds();
+      return;
+    }
+    const seq = ++state.thresholdsSeq;
+    const r = await fetchAlertJSON("/thresholds");
+    if (seq !== state.thresholdsSeq) return;
+    if (r && r.ok && r.body) {
+      state.thresholdData = r.body;
+      state.thresholdsLoadFailed = false;
+      state.thresholdFieldErrors = {};
+      setThresholdFieldErrors({});
+      fillThresholdForm(r.body);
+    } else {
+      state.thresholdData = null;
+      state.thresholdsLoadFailed = true;
+    }
+    renderThresholds();
+  }
+
+  async function saveThresholds(event) {
+    if (event) event.preventDefault();
+    if (state.thresholdsBusy) return;
+    setThresholdAction("");
+    setThresholdFieldErrors({});
+    state.thresholdsBusy = true;
+    renderThresholds();
+    const values = collectThresholdValues();
+    const r = await thresholdRequest("PUT", "/thresholds", { values });
+    state.thresholdsBusy = false;
+    if (r && r.ok && r.body) {
+      state.thresholdData = r.body;
+      state.thresholdsLoadFailed = false;
+      state.thresholdFieldErrors = {};
+      state.thresholdPreview = null;
+      setThresholdFieldErrors({});
+      fillThresholdForm(r.body);
+      const closed = r.body.closed_events || 0;
+      setThresholdAction(closed
+        ? `Saved. ${closed} open static episode${closed === 1 ? "" : "s"} closed with reason manual.`
+        : "Saved. Effective thresholds updated.");
+      renderThresholds();
+      tick();
+      return;
+    }
+    const fields = thresholdErrorFields(r);
+    state.thresholdFieldErrors = fields;
+    state.thresholdPreview = null;
+    setThresholdFieldErrors(fields);
+    const message = r && r.body && r.body.error && r.body.error.message;
+    if (Object.keys(fields).length) setThresholdAction("Check the highlighted values.", true);
+    else setThresholdAction(`Save failed: ${message || "could not save thresholds"}.`, true);
+    renderThresholds();
+  }
+
+  async function previewThresholds() {
+    if (state.thresholdsBusy) return;
+    setThresholdAction("");
+    setThresholdFieldErrors({});
+    state.thresholdsBusy = true;
+    renderThresholds();
+    const values = collectThresholdValues();
+    const windowValue = ($("#threshold-preview-window") || {}).value || "24h";
+    const r = await thresholdRequest("POST", "/thresholds/preview", {
+      values, window: windowValue,
+    });
+    state.thresholdsBusy = false;
+    if (r && r.ok && r.body) {
+      state.thresholdFieldErrors = {};
+      state.thresholdPreview = r.body;
+      setThresholdFieldErrors({});
+      setThresholdAction(r.body.sample_count
+        ? `Previewed the last ${r.body.window} (${r.body.sample_count} samples). Nothing was changed.`
+        : `No samples in the last ${r.body.window}. Nothing was changed.`);
+      renderThresholds();
+      return;
+    }
+    const fields = thresholdErrorFields(r);
+    state.thresholdFieldErrors = fields;
+    state.thresholdPreview = null;
+    setThresholdFieldErrors(fields);
+    const message = r && r.body && r.body.error && r.body.error.message;
+    if (Object.keys(fields).length) setThresholdAction("Check the highlighted values.", true);
+    else setThresholdAction(`Preview failed: ${message || "could not replay history"}.`, true);
+    renderThresholds();
+  }
+
+  async function resetThresholds() {
+    if (state.thresholdsBusy) return;
+    setThresholdAction("");
+    setThresholdFieldErrors({});
+    state.thresholdsBusy = true;
+    renderThresholds();
+    const r = await thresholdRequest("DELETE", "/thresholds");
+    state.thresholdsBusy = false;
+    if (r && r.ok && r.body) {
+      state.thresholdData = r.body;
+      state.thresholdsLoadFailed = false;
+      state.thresholdFieldErrors = {};
+      state.thresholdPreview = null;
+      setThresholdFieldErrors({});
+      fillThresholdForm(r.body);
+      const closed = r.body.closed_events || 0;
+      setThresholdAction(closed
+        ? `Reset to configured values. ${closed} open static episode${closed === 1 ? "" : "s"} closed with reason manual.`
+        : "Reset to configured values.");
+      renderThresholds();
+      tick();
+      return;
+    }
+    const fields = thresholdErrorFields(r);
+    state.thresholdFieldErrors = fields;
+    setThresholdFieldErrors(fields);
+    const message = r && r.body && r.body.error && r.body.error.message;
+    setThresholdAction(`Reset failed: ${message || "could not reset thresholds"}.`, true);
+    renderThresholds();
   }
 
   // ---------------------------------------------------------------- theme
@@ -1369,6 +1652,12 @@
   });
   $("#alert-mute-btn").addEventListener("click", muteAlertsForHour);
   $("#alert-unmute-btn").addEventListener("click", clearAlertMute);
+  $("#thresholds-form").addEventListener("submit", saveThresholds);
+  $("#threshold-preview-btn").addEventListener("click", previewThresholds);
+  $("#threshold-reset-btn").addEventListener("click", resetThresholds);
+  $("#threshold-preview-window").addEventListener("change", (ev) => {
+    $("#threshold-preview-btn").textContent = `Preview last ${ev.target.value}`;
+  });
   $("#print-btn").addEventListener("click", () => {
     const s = state.system;
     $("#print-meta").textContent =
@@ -1387,6 +1676,7 @@
   setPlaceholderAll("loading…");
   loadAuth().finally(() => {
     loadAlerts();
+    loadThresholds();
     loadSystem().finally(tick);
   });
 })();

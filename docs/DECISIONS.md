@@ -840,6 +840,50 @@ has no dispatcher thread.
 
 ---
 
+## D-037 — v2 threshold editor: schema v5, source tracking, live apply, shared replay
+
+**Date.** 2026-12-22 · **Status.** Accepted
+
+**Context.** v2 Phase 3 lets the owner edit the ten static/hysteresis thresholds in the dashboard. The roadmap
+left the data format, source reporting, live-apply mechanism, preview response shape, and reset side effects open.
+An invalid save must not partially change stored settings or live rules, and the preview must match the replay
+behind `resmon calibrate`.
+
+**Decision.** Schema v5 adds `app_settings (key TEXT PRIMARY KEY, value TEXT JSON, updated_at_ms INTEGER)`; the
+editable override uses key `thresholds` and stores one JSON object with all ten values in API units. Effective
+precedence is saved UI override > environment > `config.toml` > default; `load_config_with_sources` reports
+base sources and `GET /api/v1/thresholds` labels overridden values `ui`. Validation bounds reuse the config rules
+and add C-04; `validate()` now enforces the same bounds at startup. `PUT /api/v1/thresholds` accepts `{"values":
+{...}}`, merges over the current effective values, validates the full set first, and writes the complete merged
+override plus any manual episode closes in one transaction (`repository.apply_thresholds_update`). `DELETE`
+removes the row and restores configured values. Both return the `GET` payload plus `ok` and `closed_events`.
+
+When effective values change, open `static_threshold` episodes close with `end_reason = "manual"` at the newest
+sample time (or request time on an empty DB), and static counters reset. Z-score windows and open z-score
+episodes stay untouched. The collector owns the detector; a shared thread-safe `ThresholdManager` increments a
+version only when effective values change, and the collector applies the new rules before its next detection
+step. `Detector.apply_static_config` performs the in-memory close/reset; the older `DatabaseSink.closed` update is
+guarded and cannot double-close a row. `serve` mode has no detector, so saving only updates DB settings and open
+static rows.
+
+`POST /api/v1/thresholds/preview` accepts `{"values": ..., "window": "1h"|"6h"|"24h"|"7d"}` (default
+`24h`), uses a read-only connection, and calls the replay code extracted to `resmon/replay.py` (shared with
+`resmon calibrate`). It returns current vs. proposed static episode counts per metric plus the actual window
+and sample count, and changes no data or detector state. All threshold routes are owner-only in auth mode
+(including GET and preview). Demo health keeps fixed built-in sample thresholds so a guest never sees owner
+settings. `config.validate` now also rejects out-of-bounds threshold values at startup.
+
+**Consequences.** (+) No restart or file edit is needed after a valid save. (+) Preview and calibration share one
+replay implementation. (+) Old databases migrate in place with no row changes. (+) Invalid input changes nothing.
+(−) One more schema version; on a free Render instance the SQLite override resets on restart. (−) The UI shows
+rate thresholds in MiB/s, so an API-set byte value that is not a clean MiB/s multiple may round slightly when
+saved from the form.
+
+**Related.** V2-D05, `ROADMAP_V2.md` Phase 3, `DATABASE_DESIGN.md` §3.2, `API_SPECIFICATION.md` §4.11,
+`DASHBOARD_SPECIFICATION.md` §15, C-04.
+
+---
+
 ## Open decisions (none remaining)
 
 All six items raised during the documentation phase are now closed. `PROJECT_SPECIFICATION.md` §13 keeps the

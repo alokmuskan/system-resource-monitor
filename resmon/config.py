@@ -33,6 +33,9 @@ ENV_OVERRIDES: dict[str, tuple[str, ...]] = {
 LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 ALERT_SEVERITIES = ("warning", "critical")
 ALERT_WEBHOOK_KINDS = ("generic", "slack", "discord")
+# Same ceiling as C-01 (10 GiB/s); rate thresholds above it are rejected at startup and in the
+# dashboard editor so a value can never sit above the rate guard.
+MAX_THRESHOLD_RATE_BPS = 10 * 1024**3
 
 
 class ConfigError(Exception):
@@ -243,7 +246,13 @@ def _coerce(current: Any, value: Any, dotted: str, *, from_text: bool = False) -
     raise ConfigError(f"{dotted}: unsupported parameter type {type(current).__name__}")
 
 
-def _merge(section: Any, data: dict[str, Any], prefix: str, unknown: list[str]) -> Any:
+def _merge(
+    section: Any,
+    data: dict[str, Any],
+    prefix: str,
+    unknown: list[str],
+    sources: dict[str, str] | None = None,
+) -> Any:
     """Merge one TOML table into its dataclass section, collecting unknown keys as warnings."""
     valid = {f.name: f for f in fields(section)}
     kwargs: dict[str, Any] = {}
@@ -256,9 +265,11 @@ def _merge(section: Any, data: dict[str, Any], prefix: str, unknown: list[str]) 
         if is_dataclass(current):
             if not isinstance(value, dict):
                 raise ConfigError(f"{dotted} must be a [table] in TOML, got {type(value).__name__}")
-            kwargs[key] = _merge(current, value, dotted, unknown)
+            kwargs[key] = _merge(current, value, dotted, unknown, sources)
         else:
             kwargs[key] = _coerce(current, value, dotted)
+            if sources is not None:
+                sources[dotted] = "config"
     return replace(section, **kwargs) if kwargs else section
 
 
@@ -329,10 +340,48 @@ def validate(config: Config) -> None:
     level = config.logging.level.upper()
     if level not in LOG_LEVELS:
         raise ConfigError(f"logging.level must be one of {', '.join(LOG_LEVELS)}, got {config.logging.level!r}")
-    if config.anomaly.trigger_samples < 1:
-        raise ConfigError(f"anomaly.trigger_samples must be at least 1, got {config.anomaly.trigger_samples}")
-    if config.anomaly.clear_samples < 1:
-        raise ConfigError(f"anomaly.clear_samples must be at least 1, got {config.anomaly.clear_samples}")
+    anomaly = config.anomaly
+    for dotted, value in (
+        ("anomaly.cpu.threshold_pct", anomaly.cpu.threshold_pct),
+        ("anomaly.memory.threshold_pct", anomaly.memory.threshold_pct),
+    ):
+        if not 0 < value <= 100:
+            raise ConfigError(
+                f"{dotted} must be greater than 0 and at most 100, got {value}"
+            )
+    for dotted, value in (
+        ("anomaly.disk.read_threshold_bps", anomaly.disk.read_threshold_bps),
+        ("anomaly.disk.write_threshold_bps", anomaly.disk.write_threshold_bps),
+        ("anomaly.network.sent_threshold_bps", anomaly.network.sent_threshold_bps),
+        ("anomaly.network.recv_threshold_bps", anomaly.network.recv_threshold_bps),
+    ):
+        if not 0 < value <= MAX_THRESHOLD_RATE_BPS:
+            raise ConfigError(
+                f"{dotted} must be greater than 0 and at most 10 GiB/s, got {value}"
+            )
+    if not 1 <= anomaly.trigger_samples <= 100:
+        raise ConfigError(
+            f"anomaly.trigger_samples must be between 1 and 100, got {anomaly.trigger_samples}"
+        )
+    if not 1 <= anomaly.clear_samples <= 100:
+        raise ConfigError(
+            f"anomaly.clear_samples must be between 1 and 100, got {anomaly.clear_samples}"
+        )
+    if not 0 <= anomaly.clear_margin_pct <= 50:
+        raise ConfigError(
+            f"anomaly.clear_margin_pct must be between 0 and 50, got {anomaly.clear_margin_pct}"
+        )
+    if not 0 <= anomaly.clear_margin_ratio <= 0.99:
+        raise ConfigError(
+            f"anomaly.clear_margin_ratio must be between 0 and 0.99, got "
+            f"{anomaly.clear_margin_ratio}"
+        )
+    lowest_pct = min(anomaly.cpu.threshold_pct, anomaly.memory.threshold_pct)
+    if anomaly.clear_margin_pct >= lowest_pct:
+        raise ConfigError(
+            "anomaly.clear_margin_pct must be less than every percent threshold, "
+            f"got {anomaly.clear_margin_pct} (lowest is {lowest_pct})"
+        )
     if config.alerts.cooldown_minutes < 0:
         raise ConfigError(
             f"alerts.cooldown_minutes must be 0 or more, got {config.alerts.cooldown_minutes}"
@@ -379,6 +428,51 @@ def _read_toml(path: Path) -> dict[str, Any]:
         raise ConfigError(f"{path}: cannot be read: {exc}") from exc
 
 
+def load_config_with_sources(
+    config_path: str | Path | None = None,
+    cli_overrides: dict[str, Any] | None = None,
+    *,
+    environ: dict[str, str] | None = None,
+) -> tuple[Config, list[str], dict[str, str]]:
+    """Build the effective configuration and report where each leaf value came from.
+
+    Source labels are ``environment``, ``config``, ``cli`` or ``default``. The thresholds
+    editor uses this map to report whether a base value came from the environment, the TOML
+    file, or the built-in defaults (v2 Phase 3).
+    """
+    warnings: list[str] = []
+    sources: dict[str, str] = {}
+    config = Config()
+
+    path = Path(config_path) if config_path is not None else Path(DEFAULT_CONFIG_FILENAME)
+    if path.exists():
+        data = _read_toml(path)
+        if data:
+            config = _merge(config, _normalize_aliases(data), "", warnings, sources)
+
+    env = os.environ if environ is None else environ
+    for name, keys in ENV_OVERRIDES.items():
+        if name in env:
+            current = _get_path(config, keys)
+            config = _set_path(
+                config, keys, _coerce(current, env[name], name, from_text=True)
+            )
+            sources[".".join(keys)] = "environment"
+
+    for dotted, value in (cli_overrides or {}).items():
+        if value is None:
+            continue
+        if dotted == "alerts.email.from":
+            dotted = "alerts.email.mail_from"
+        keys = tuple(dotted.split("."))
+        current = _get_path(config, keys)
+        config = _set_path(config, keys, _coerce(current, value, dotted))
+        sources[dotted] = "cli"
+
+    validate(config)
+    return config, warnings, sources
+
+
 def load_config(
     config_path: str | Path | None = None,
     cli_overrides: dict[str, Any] | None = None,
@@ -390,31 +484,7 @@ def load_config(
     Returns ``(config, warnings)``; unknown keys are warnings, not errors (DEPLOYMENT.md §3.4:
     a typo in an optional key must not block a demo, but must not pass silently either).
     """
-    warnings: list[str] = []
-    config = Config()
-
-    path = Path(config_path) if config_path is not None else Path(DEFAULT_CONFIG_FILENAME)
-    if path.exists():
-        data = _read_toml(path)
-        if data:
-            config = _merge(config, _normalize_aliases(data), "", warnings)
-
-    env = os.environ if environ is None else environ
-    for name, keys in ENV_OVERRIDES.items():
-        if name in env:
-            current = _get_path(config, keys)
-            config = _set_path(
-                config, keys, _coerce(current, env[name], name, from_text=True)
-            )
-
-    for dotted, value in (cli_overrides or {}).items():
-        if value is None:
-            continue
-        if dotted == "alerts.email.from":
-            dotted = "alerts.email.mail_from"
-        keys = tuple(dotted.split("."))
-        current = _get_path(config, keys)
-        config = _set_path(config, keys, _coerce(current, value, dotted))
-
-    validate(config)
+    config, warnings, _sources = load_config_with_sources(
+        config_path, cli_overrides, environ=environ
+    )
     return config, warnings

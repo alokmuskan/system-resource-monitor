@@ -219,9 +219,152 @@
       </div>
     </section>
 
+    <section class="panel thresholds-panel" id="thresholds-panel" aria-labelledby="thresholds-title">
+      <div class="events-head">
+        <h2 id="thresholds-title"><span class="fig-index">10</span>Thresholds</h2>
+        <span id="thresholds-meta" class="muted">loading…</span>
+      </div>
+      <p id="thresholds-demo-note" class="alerts-note" hidden>Sign in as owner to edit thresholds for this host.</p>
+      <div id="thresholds-content" class="thresholds-body">
+        <p id="thresholds-load-error" class="alerts-note error" hidden>Could not load thresholds. Check the database and try again.</p>
+        <form id="thresholds-form" novalidate>
+          <fieldset class="threshold-group">
+            <legend>Static limits</legend>
+            <div class="threshold-grid">
+              <div class="threshold-field">
+                <label for="threshold-cpu_percent">CPU limit</label>
+                <div class="threshold-input-row">
+                  <input id="threshold-cpu_percent" name="cpu_percent" data-threshold="cpu_percent" type="number" step="any" inputmode="decimal" autocomplete="off" aria-describedby="threshold-source-cpu_percent threshold-error-cpu_percent">
+                  <span class="threshold-unit">%</span>
+                </div>
+                <span id="threshold-source-cpu_percent" class="threshold-source" data-source-for="cpu_percent">—</span>
+                <span id="threshold-error-cpu_percent" class="threshold-error" data-error-for="cpu_percent" role="alert"></span>
+              </div>
+              <div class="threshold-field">
+                <label for="threshold-memory_percent">Memory limit</label>
+                <div class="threshold-input-row">
+                  <input id="threshold-memory_percent" name="memory_percent" data-threshold="memory_percent" type="number" step="any" inputmode="decimal" autocomplete="off" aria-describedby="threshold-source-memory_percent threshold-error-memory_percent">
+                  <span class="threshold-unit">%</span>
+                </div>
+                <span id="threshold-source-memory_percent" class="threshold-source" data-source-for="memory_percent">—</span>
+                <span id="threshold-error-memory_percent" class="threshold-error" data-error-for="memory_percent" role="alert"></span>
+              </div>
+              <div class="threshold-field">
+                <label for="threshold-disk_read_bps">Disk read limit</label>
+                <div class="threshold-input-row">
+                  <input id="threshold-disk_read_bps" name="disk_read_bps" data-threshold="disk_read_bps" type="number" step="any" inputmode="decimal" autocomplete="off" aria-describedby="threshold-source-disk_read_bps threshold-error-disk_read_bps">
+                  <span class="threshold-unit">MiB/s</span>
+                </div>
+                <span id="threshold-source-disk_read_bps" class="threshold-source" data-source-for="disk_read_bps">—</span>
+                <span id="threshold-error-disk_read_bps" class="threshold-error" data-error-for="disk_read_bps" role="alert"></span>
+              </div>
+              <div class="threshold-field">
+                <label for="threshold-disk_write_bps">Disk write limit</label>
+                <div class="threshold-input-row">
+                  <input id="threshold-disk_write_bps" name="disk_write_bps" data-threshold="disk_write_bps" type="number" step="any" inputmode="decimal" autocomplete="off" aria-describedby="threshold-source-disk_write_bps threshold-error-disk_write_bps">
+                  <span class="threshold-unit">MiB/s</span>
+                </div>
+                <span id="threshold-source-disk_write_bps" class="threshold-source" data-source-for="disk_write_bps">—</span>
+                <span id="threshold-error-disk_write_bps" class="threshold-error" data-error-for="disk_write_bps" role="alert"></span>
+              </div>
+              <div class="threshold-field">
+                <label for="threshold-net_sent_bps">Network sent limit</label>
+                <div class="threshold-input-row">
+                  <input id="threshold-net_sent_bps" name="net_sent_bps" data-threshold="net_sent_bps" type="number" step="any" inputmode="decimal" autocomplete="off" aria-describedby="threshold-source-net_sent_bps threshold-error-net_sent_bps">
+                  <span class="threshold-unit">MiB/s</span>
+                </div>
+                <span id="threshold-source-net_sent_bps" class="threshold-source" data-source-for="net_sent_bps">—</span>
+                <span id="threshold-error-net_sent_bps" class="threshold-error" data-error-for="net_sent_bps" role="alert"></span>
+              </div>
+              <div class="threshold-field">
+                <label for="threshold-net_recv_bps">Network received limit</label>
+                <div class="threshold-input-row">
+                  <input id="threshold-net_recv_bps" name="net_recv_bps" data-threshold="net_recv_bps" type="number" step="any" inputmode="decimal" autocomplete="off" aria-describedby="threshold-source-net_recv_bps threshold-error-net_recv_bps">
+                  <span class="threshold-unit">MiB/s</span>
+                </div>
+                <span id="threshold-source-net_recv_bps" class="threshold-source" data-source-for="net_recv_bps">—</span>
+                <span id="threshold-error-net_recv_bps" class="threshold-error" data-error-for="net_recv_bps" role="alert"></span>
+              </div>
+            </div>
+          </fieldset>
+          <fieldset class="threshold-group">
+            <legend>Hysteresis and confirmation</legend>
+            <div class="threshold-grid threshold-grid-small">
+              <div class="threshold-field">
+                <label for="threshold-trigger_samples">Trigger samples</label>
+                <div class="threshold-input-row">
+                  <input id="threshold-trigger_samples" name="trigger_samples" data-threshold="trigger_samples" type="number" step="1" min="1" inputmode="numeric" autocomplete="off" aria-describedby="threshold-source-trigger_samples threshold-error-trigger_samples">
+                  <span class="threshold-unit">samples</span>
+                </div>
+                <span id="threshold-source-trigger_samples" class="threshold-source" data-source-for="trigger_samples">—</span>
+                <span id="threshold-error-trigger_samples" class="threshold-error" data-error-for="trigger_samples" role="alert"></span>
+              </div>
+              <div class="threshold-field">
+                <label for="threshold-clear_samples">Clear samples</label>
+                <div class="threshold-input-row">
+                  <input id="threshold-clear_samples" name="clear_samples" data-threshold="clear_samples" type="number" step="1" min="1" inputmode="numeric" autocomplete="off" aria-describedby="threshold-source-clear_samples threshold-error-clear_samples">
+                  <span class="threshold-unit">samples</span>
+                </div>
+                <span id="threshold-source-clear_samples" class="threshold-source" data-source-for="clear_samples">—</span>
+                <span id="threshold-error-clear_samples" class="threshold-error" data-error-for="clear_samples" role="alert"></span>
+              </div>
+              <div class="threshold-field">
+                <label for="threshold-clear_margin_pct">Clear margin (percent limits)</label>
+                <div class="threshold-input-row">
+                  <input id="threshold-clear_margin_pct" name="clear_margin_pct" data-threshold="clear_margin_pct" type="number" step="any" min="0" inputmode="decimal" autocomplete="off" aria-describedby="threshold-source-clear_margin_pct threshold-error-clear_margin_pct">
+                  <span class="threshold-unit">%</span>
+                </div>
+                <span id="threshold-source-clear_margin_pct" class="threshold-source" data-source-for="clear_margin_pct">—</span>
+                <span id="threshold-error-clear_margin_pct" class="threshold-error" data-error-for="clear_margin_pct" role="alert"></span>
+              </div>
+              <div class="threshold-field">
+                <label for="threshold-clear_margin_ratio">Clear margin (rate limits)</label>
+                <div class="threshold-input-row">
+                  <input id="threshold-clear_margin_ratio" name="clear_margin_ratio" data-threshold="clear_margin_ratio" type="number" step="any" min="0" inputmode="decimal" autocomplete="off" aria-describedby="threshold-source-clear_margin_ratio threshold-error-clear_margin_ratio">
+                  <span class="threshold-unit">ratio</span>
+                </div>
+                <span id="threshold-source-clear_margin_ratio" class="threshold-source" data-source-for="clear_margin_ratio">—</span>
+                <span id="threshold-error-clear_margin_ratio" class="threshold-error" data-error-for="clear_margin_ratio" role="alert"></span>
+              </div>
+            </div>
+          </fieldset>
+          <p class="threshold-warning">Saving new values closes open static-threshold episodes with end reason <code>manual</code> and resets trigger and clear counters. Z-score state is not reset. Preview uses recorded samples only and changes nothing.</p>
+          <div class="threshold-controls">
+            <label class="threshold-window">Preview window
+              <select id="threshold-preview-window" aria-label="Preview window">
+                <option value="1h">1 h</option>
+                <option value="6h">6 h</option>
+                <option value="24h" selected>24 h</option>
+                <option value="7d">7 days</option>
+              </select>
+            </label>
+            <div class="threshold-buttons">
+              <button type="button" id="threshold-preview-btn" class="alert-action">Preview last 24h</button>
+              <button type="submit" id="threshold-save-btn" class="alert-action primary-action">Save</button>
+              <button type="button" id="threshold-reset-btn" class="alert-action">Reset</button>
+            </div>
+          </div>
+          <p id="thresholds-action" class="alerts-note" role="status" hidden></p>
+          <div id="threshold-preview-wrap" hidden>
+            <div class="events-head threshold-preview-head">
+              <h3>History replay</h3>
+              <span id="threshold-preview-meta" class="muted"></span>
+            </div>
+            <div id="threshold-preview-empty" class="muted empty-state" hidden></div>
+            <div class="table-scroll">
+              <table id="threshold-preview-table" aria-label="Preview episode counts" hidden>
+                <thead><tr><th>Metric</th><th>Current episodes</th><th>Proposed episodes</th></tr></thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+        </form>
+      </div>
+    </section>
+
     <section class="panel summary" aria-labelledby="summary-title">
       <div class="events-head">
-        <h2 id="summary-title"><span class="fig-index">10</span>Window statistics</h2>
+        <h2 id="summary-title"><span class="fig-index">11</span>Window statistics</h2>
         <div class="downloads" aria-label="Download this window">
           <span class="muted">Download:</span>
           <a id="dl-samples" href="#" download>samples CSV</a>

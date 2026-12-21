@@ -7,8 +7,8 @@
 # Alert secrets are environment-only: RESMON_ALERT_WEBHOOK_URL, RESMON_SMTP_PASSWORD.
 #
 # Every key below is a P-* parameter from PROJECT_SPECIFICATION.md §6 with its exact default.
-# Guard constants C-01 (rate ceiling), C-02 (z-score sigma floor) and C-03 (disk-space stride)
-# are deliberately NOT configurable: a typo must not be able to reach the arithmetic (§6.1).
+# Guard constants C-01 (rate ceiling), C-02 (z-score sigma floor), C-03 (disk-space stride) and
+# C-04 (saved threshold validation bounds) are deliberately NOT configurable (§6.1).
 
 [collector]
 interval_ms = 5000            # P-01 default 5 s (D-026); allowed 500..10000; 1000 for demos
@@ -33,6 +33,8 @@ docs_enabled = true           # /api/docs (Swagger UI) and /openapi.json; the st
 expose_processes = false      # OE-01: top processes + event attribution (or run with --processes). Names and PIDs only, never command lines
 public_demo = "off"           # v2 Phase 1: "off" or "sample" fixed sample data for logged-out visitors (requires RESMON_AUTH_PASSWORD)
 
+# The dashboard Thresholds panel can save an override in the database (app_settings key
+# "thresholds"); Reset restores these configured values. C-04 bounds apply to both.
 [anomaly]
 trigger_samples = 3           # P-18
 clear_samples = 5             # P-19

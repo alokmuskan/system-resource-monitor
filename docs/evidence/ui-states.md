@@ -19,3 +19,19 @@ Temporary screenshots were used for review and are not kept in the repository.
 | Open local mode, Send test failure | Unreachable local test webhook | Action line `Test failed: could not send test message to webhook: webhook timed out.`; history row `failed / webhook timed out · attempt 1`; page text has no secret URL |
 | Demo guest | Auth on, `public_demo = "sample"`, alerts on | Panel shows only `owner only` and `Sign in as owner to manage alert delivery and see delivery history for this host.`; content hidden; no request to `/api/v1/alerts` in browser resource entries |
 | Mobile and light theme | 390 px viewport, light theme | Page width equals viewport (no page horizontal overflow); alert panel width 358 px; channel and history tables scroll inside `.table-scroll`; buttons stay visible |
+
+## v2 Phase 3 threshold editor panel (headless Edge, 2026-12-22)
+
+Temporary screenshots were used for review and are not kept in the repository. Seed database: 43 samples in the last
+hour (CPU 75 % for 3 samples, rest 10 %), one open `static_threshold` CPU event, and one open `zscore` memory event.
+
+| Case | State | Observed |
+|---|---|---|
+| Open local mode, initial load | No config file, no override | Meta `configured values`; CPU 85, memory 90, disk read/write 20 MiB/s, network sent/received 5 MiB/s, trigger 3, clear 5, margin 5 % / 0.2; every field shows `source: built-in default`; manual-close warning visible; inputs and buttons enabled |
+| Open local mode, preview | CPU set to 70, window `1h` | Button label `Preview last 1h`; result meta `last 1h · 43 samples`; CPU row `current 0 / proposed 1`; other rows `0 / 0`; action line says `Previewed the last 1h (43 samples). Nothing was changed.` |
+| Open local mode, invalid save | CPU set to 0, click Save | Inline error `must be greater than 0 and at most 100`; `aria-invalid="true"`; action line `Check the highlighted values.`; `GET /api/v1/thresholds` still reports `override: null`; browser logs only the expected 422 network error, no JS exception |
+| Open local mode, valid save | CPU set to 70, click Save | Action line `Saved. 1 open static episode closed with reason manual.`; meta `saved override active`; CPU source `source: saved override`; `/api/v1/health` thresholds show CPU 70; `static_threshold` CPU event is closed with `end_reason: "manual"`; z-score memory event stays open; CPU chart limit line changes from 85 to 70 |
+| Open local mode, reset | Click Reset | Action line `Reset to configured values.`; meta `configured values`; CPU value 85 and source `source: built-in default`; `override: null`; preview hidden; CPU chart limit line returns to 85 |
+| Demo guest | Auth on, `public_demo = "sample"`, real configuration available | Meta `owner only`; note `Sign in as owner to edit thresholds for this host.`; content hidden; browser resource entries contain no `/api/v1/thresholds` or `/api/v1/alerts` request; `/api/v1/health` shows fixed sample thresholds (CPU 85, memory 90, rates 20/5 MiB/s, trigger 3, clear 5, margin 5 % / 0.2) |
+| Mobile and light theme | 390 px viewport, light theme, preview table visible | Page width equals viewport (390 px); panel client and scroll width both 356 px (no panel overflow); single-column fields; preview table scrolls inside `.table-scroll` (wrapper 330 px, table 420 px); Preview/Save/Reset buttons fit in one row; no browser errors |
+| Responsive regression found and fixed | Preview table visible at 390 px before CSS fix | The preview table's grid item expanded past the panel (`panelScrollWidth` 433 px, layout viewport 450 px). Added `min-width: 0` on form children and `#threshold-preview-wrap` plus `max-width: 100%` on its `.table-scroll`; the re-check above shows 356 px panel width and a 390 px page width |

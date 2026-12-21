@@ -260,6 +260,30 @@ GET) and writes need `X-Resmon-CSRF`. Use the **Alert delivery** panel to send a
 clear the mute. Event alerts require `run` or `collect` mode; `serve` has no dispatcher. The full webhook URL and
 SMTP password never appear in the UI, API, logs, or error text.
 
+#### Threshold editor (v2 Phase 3)
+
+The dashboard **Thresholds** panel edits the ten static/hysteresis values and saves one override row in
+`app_settings` under key `thresholds` (schema v5). Effective precedence is saved dashboard override > environment >
+`config.toml` > built-in default; no new config key or environment variable is added. Validation bounds are
+percent thresholds `> 0` and at most 100, rate thresholds `> 0` and at most 10 GiB/s, trigger/clear samples 1–100,
+clear margin percent 0–50 and below every percent threshold, and clear margin ratio 0–0.99. The same bounds are
+checked at startup for `config.toml`/environment values.
+
+- **Save** validates the full set first. A valid save writes the override row and closes open `static_threshold`
+  episodes with `end_reason = "manual"` in one transaction, then applies the values live before the next detection
+  step. Static trigger/clear counters reset; z-score windows and open z-score episodes stay untouched. Open episode
+  detail in the dashboard warns about this before saving.
+- **Reset** deletes the override row and restores configured values, applying the same manual-close/live rules when
+  the values differ.
+- **Preview** replays recorded samples on a read-only connection for `1h`, `6h`, `24h` (default), or `7d` and
+  changes nothing. It shares the replay logic behind `resmon calibrate` (`resmon/replay.py`).
+- With auth on, `GET`, `PUT`, `DELETE /api/v1/thresholds`, and `POST /api/v1/thresholds/preview` are owner-only
+  (demo and locked guests get `401 unauthorized`); writes and preview need `X-Resmon-CSRF`. Demo guests see fixed
+  built-in sample thresholds in `/api/v1/health` and no real override values.
+- **Render/free hosting:** SQLite on a free Render instance is temporary. A saved override resets after a restart
+  unless the disk is persistent or the values are copied to `config.toml` or environment settings. The demo and
+  locked health payloads never expose owner thresholds.
+
 ### 3.4 Validation
 
 Invalid configuration fails **at startup**, before any collection:
@@ -273,6 +297,7 @@ Invalid configuration fails **at startup**, before any collection:
 | `alerts.webhook.kind` not `generic`, `slack`, or `discord` | Exit 2 with the allowed values |
 | `alerts.webhook.timeout_s <= 0` | Exit 2 with "alerts.webhook.timeout_s must be greater than 0" |
 | `alerts.email.port` outside 1–65535, or an empty `to` entry | Exit 2 with the invalid value or "alerts.email.to entries must not be empty" |
+| Anomaly percent threshold outside 0–100, rate threshold outside 0–10 GiB/s, trigger/clear samples outside 1–100, clear margin percent outside 0–50 or not below every percent threshold, or clear margin ratio outside 0–0.99 | Exit 2 with the invalid key and its allowed range (C-04) |
 | Unknown key | Warning listing the key; startup continues (typos in optional keys should not block a demo, but must not pass silently) |
 | Unwritable `storage.path` directory | Exit 2 with the path and the OS error |
 | `port` in use | Exit 1 with "port 8000 already in use (try RESMON_PORT=8001)" |

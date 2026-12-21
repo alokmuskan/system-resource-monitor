@@ -7,7 +7,7 @@
 | Application version at target | 0.1.0 (Phase 1) → 1.0.0 (Phase 7, course deliverable) |
 | Owner | Project author (single developer) |
 | Master source of truth | **This document.** All other documents must agree with it. |
-| Last updated | 2026-10-25 |
+| Last updated | 2026-12-22 |
 
 > **Rule of precedence:** if another document contradicts this one, this document wins and the other
 > document has a defect. Changes to scope, units, defaults, or interfaces must be made here first, then
@@ -100,10 +100,12 @@ adjustments, and sleep/hibernate create gaps that a naive implementation reports
 > **v2 note (2026-12-22):** [`ROADMAP_V2.md`](ROADMAP_V2.md) plans the v2 work. **Phase 1 is implemented:** owner
 login (`RESMON_AUTH_PASSWORD`), signed sessions, and public sample demo mode (`api.public_demo = "sample"`).
 **Phase 2 is implemented:** optional webhook and email alert delivery (`[alerts]`, schema v4), off by default.
-These are additive and stay off unless configured, so the **v1.0.0** scope and defaults above still describe
-local use. The later phases (threshold editor, Prometheus endpoint, per-volume/per-adapter views, capacity
-forecasting and HTML reports, `resmon watch`, `resmon init`, container-aware metrics, multi-host) are **not
-implemented yet**. When a later v2 phase lands, update this specification first.
+**Phase 3 is implemented:** the dashboard threshold editor with saved overrides in `app_settings` (schema v5),
+source reporting, history replay preview, and live application without a restart. These are additive and stay
+off unless configured, so the **v1.0.0** scope and defaults above still describe local use. The later phases
+(Prometheus endpoint, per-volume/per-adapter views, capacity forecasting and HTML reports, `resmon watch`,
+`resmon init`, container-aware metrics, multi-host) are **not implemented yet**. When a later v2 phase lands,
+update this specification first.
 
 ### 3.3 Essential vs. optional features
 
@@ -286,6 +288,7 @@ silently corrupt the arithmetic. Changing one requires a decision record (D-020)
 | C-01 | Rate ceiling | 10 GiB/s (`10 × 1024³` bytes/s) | `collector/rates.py` (`RATE_CEILING_BPS`) | Above any real single-machine device. A computed rate beyond it means a broken counter, not a burst, so it is clipped and logged (RC-06, E-12) |
 | C-02 | Z-score σ floor | 0.5 percentage points (percent metrics), 4096 bytes/s (rate metrics), and never below 1 % of the window mean | `anomaly/rules.py` (`SIGMA_FLOOR`) | A near-constant series has σ ≈ 0, which would turn a trivial blip into `z = inf`. The additional 1 %-of-mean term stops the guard from hiding genuine variance on wide-range metrics (§6.1 of `ANOMALY_DETECTION.md`) |
 | C-03 | Disk-space sampling stride | every 30th tick (≈150 s at the 5 s default) | `collector/runner.py` (`DISK_SPACE_EVERY_N_TICKS`) | `disk_usage` stats the filesystem, and occupancy moves on human timescales. Intervening rows repeat the last known value so every row stays self-describing (`RESOURCE_COLLECTION.md` §3) |
+| C-04 | Saved threshold validation bounds (v2 Phase 3) | percent thresholds `> 0` and `<= 100`; rate thresholds `> 0` and `<= C-01`; trigger and clear samples `1..100`; clear margin percent `0..50` and below every percent threshold; clear margin ratio `0..0.99` | `resmon/thresholds.py`, `resmon/config.py` | The bounds keep saved rules inside the same arithmetic guards as the detector and reject values that would make clearing impossible or rates exceed the rate ceiling |
 
 ### 6.2 v2 Phase 1 authentication settings (environment-only)
 
@@ -329,6 +332,32 @@ secret because it can contain a token; it never appears in API payloads, logs, e
 A mute (`POST /api/v1/alerts/mute`) suppresses all event triggers with reason `muted`; `test` bypasses cooldown and
 mute. A separate dispatcher thread sends due rows in `run` and `collect` modes. `serve` has no dispatcher, so it can
 show history and send a test message but creates no new event alerts.
+
+### 6.4 v2 Phase 3 saved threshold overrides
+
+The dashboard **Thresholds** panel edits the ten static/hysteresis values (CPU percent P-12, memory percent P-13,
+disk read/write P-14/P-15, network sent/received P-16/P-17, trigger samples P-18, clear samples P-19, clear margin
+percent P-20, clear margin ratio P-21). Z-score settings stay in `config.toml`. Effective precedence is:
+
+**saved dashboard override > environment > `config.toml` > built-in default.**
+
+The override is stored as one JSON row in `app_settings` under key `thresholds`; this table is schema v5 and is
+available for later settings. `GET /api/v1/thresholds` reports the effective values, configured base values, the
+source of each value (`ui`, `environment`, `config`, or `default`), and the validation bounds (C-04). Saving
+validates the complete set first, writes the row and any manual closes in one transaction, then updates the live
+detector on its next tick without a restart. When a static/hysteresis value changes, open `static_threshold`
+episodes close with `end_reason = "manual"` and static trigger/clear counters reset; z-score windows and open
+z-score episodes stay untouched. Saving a value that equals the configured base still records an override row,
+so the source stays visible until Reset; saving identical effective values does not close episodes. Reset deletes
+the row and restores the configured values (and applies the same manual-close/live rules when the values differ).
+
+`POST /api/v1/thresholds/preview` replays stored samples for proposed values over `1h`, `6h`, `24h` (default), or
+`7d` on a read-only connection using the same pure replay function as `resmon calibrate`; it returns current and
+proposed episode counts per metric and changes nothing. `PUT`, `DELETE`, and preview are owner-only and need CSRF in
+auth mode; `GET` is also owner-only in auth mode. Public demo guests get no real threshold values or replay data;
+the demo health payload shows fixed built-in sample thresholds. The SQLite file on a free Render instance is
+temporary: a saved override resets when Render restarts unless the disk is persistent or the values are copied to
+`config.toml`/environment.
 
 ## 7. Units, timestamps, and data conventions
 

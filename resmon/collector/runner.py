@@ -42,6 +42,7 @@ from resmon.collector.rates import derive
 from resmon.config import Config
 from resmon.storage import repository
 from resmon.storage.db import connect
+from resmon.thresholds import ThresholdManager, resolve_anomaly_config, resolve_override
 
 log = logging.getLogger("resmon.collector")
 
@@ -378,6 +379,7 @@ class SamplingLoop(threading.Thread):
         now_ms: Callable[[], int] | None = None,
         processes: ProcessMonitor | None = None,
         alerts: AlertService | None = None,
+        thresholds: ThresholdManager | None = None,
     ) -> None:
         super().__init__(name="resmon-collector", daemon=True)
         self.processes = processes
@@ -385,6 +387,8 @@ class SamplingLoop(threading.Thread):
         if alerts is None and config.alerts.enabled:
             alerts = AlertService(config)
         self.alerts = alerts
+        self.thresholds = thresholds
+        self._threshold_version = 0
         self.db_path = config.storage.path
         self.status = status or CollectorStatus()
         self.status.expected = True
@@ -432,8 +436,15 @@ class SamplingLoop(threading.Thread):
                 sample_interval_ms=self.config.collector.interval_ms, **facts,
             )
             self.status.run_id = run_id
+            raw_override = repository.get_app_setting_json(con, repository.THRESHOLDS_KEY)
+            override = resolve_override(raw_override, self.config.anomaly)
+            if self.thresholds is not None:
+                self._threshold_version = self.thresholds.sync_override(override)
+                anomaly_config = self.thresholds.effective_anomaly()
+            else:
+                anomaly_config = resolve_anomaly_config(self.config.anomaly, override)
             detector = Detector(
-                self.config.anomaly,
+                anomaly_config,
                 DatabaseSink(con, self.processes, self.alerts),
                 platform=facts["platform"],
             )
@@ -503,9 +514,10 @@ class SamplingLoop(threading.Thread):
                 break
             if ticks == 0 and last_ts is not None:
                 reading = self._mark_restart_gap(reading, last_ts)
-            reading = self._store(con, reading, last_ts)
+            reading =             self._store(con, reading, last_ts)
             last_ts = self.status.last_sample_ts_ms or last_ts
 
+            self._apply_thresholds(detector)
             try:
                 detector.process(reading)
             except sqlite3.Error as exc:
@@ -520,6 +532,17 @@ class SamplingLoop(threading.Thread):
             ticks += 1
             if self._max_ticks is not None and ticks >= self._max_ticks:
                 break
+
+    def _apply_thresholds(self, detector: Detector) -> None:
+        """Swap rules once the API has saved a new effective value set (v2 Phase 3)."""
+        if self.thresholds is None:
+            return
+        version, anomaly = self.thresholds.snapshot()
+        if version == self._threshold_version:
+            return
+        detector.apply_static_config(anomaly)
+        self._threshold_version = version
+        log.info("thresholds applied from saved settings (static episodes closed with manual)")
 
     def _mark_restart_gap(self, reading: Reading, last_ts: int) -> Reading:
         """AC-07: the first row after downtime longer than the gap threshold is a gap row.

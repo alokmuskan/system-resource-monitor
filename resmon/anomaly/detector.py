@@ -365,6 +365,40 @@ class Detector:
             seeded += 1
         return seeded
 
+    def apply_static_config(self, config: AnomalyConfig) -> None:
+        """Swap the editable static/hysteresis rules without a restart (v2 Phase 3).
+
+        Open static-threshold episodes close with ``end_reason = "manual"`` and all static
+        trigger/clear counters reset. Z-score windows, open z-score episodes, and z-score
+        counters stay untouched; only the shared trigger/clear sample counts are updated.
+        """
+        limits = static_limits(config)
+        for metric in METRICS:
+            tracker = self.static[metric]
+            if tracker.episode is not None:
+                tracker.close("manual")
+            tracker.breach_count = 0
+            tracker.clear_count = 0
+            tracker.limit = limits[metric]
+            tracker.margin_pct = config.clear_margin_pct
+            tracker.margin_ratio = config.clear_margin_ratio
+            tracker.trigger_samples = config.trigger_samples
+            tracker.clear_samples = config.clear_samples
+            tracker.params = {
+                "trigger_samples": config.trigger_samples,
+                "clear_samples": config.clear_samples,
+                "clear_margin_pct": config.clear_margin_pct,
+                "clear_margin_ratio": config.clear_margin_ratio,
+            }
+            ztracker = self.zscore[metric]
+            ztracker.trigger_samples = config.trigger_samples
+            ztracker.clear_samples = config.clear_samples
+            ztracker.params = {
+                **ztracker.params,
+                "trigger_samples": config.trigger_samples,
+                "clear_samples": config.clear_samples,
+            }
+
     def process(self, reading: Reading) -> None:
         if reading.is_gap:
             for tracker in self.trackers():

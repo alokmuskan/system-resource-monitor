@@ -447,7 +447,8 @@ keeps the same print behavior in demo mode, with sample host facts in the printe
 ## 14. v2 Phase 2: alert delivery panel
 
 A full-width **Alert delivery** panel (`#alerts-panel`) sits below the anomaly events table and above window
-statistics. Its heading has figure index **09**; window statistics moves to **10**. It reads `GET /api/v1/alerts`
+statistics. Its heading has figure index **09**; window statistics moved to **10** in Phase 2 and to **11** after
+Phase 3 added the Thresholds panel. It reads `GET /api/v1/alerts`
 and `GET /api/v1/alerts/deliveries?limit=50`; it refreshes about every 5 s while the page polls, never in demo or
 locked mode.
 
@@ -476,3 +477,39 @@ State rules:
 - In print/PDF output the panel stays, but the interactive mute/test controls are hidden.
 - On narrow screens the channel and history tables scroll horizontally inside `.table-scroll`; buttons wrap
   without overlapping text.
+
+---
+
+## 15. v2 Phase 3: threshold editor panel
+
+A full-width **Thresholds** panel (`#thresholds-panel`) sits below **Alert delivery** and above **Window
+statistics** (figure index **10**; window statistics is **11**). It reads `GET /api/v1/thresholds` once after
+session load and refills the form after each successful save or reset. It never refreshes on the polling timer, so
+it cannot overwrite values the owner is typing.
+
+| Area | Behavior |
+|---|---|
+| Heading metadata | `loading…`, `configured values`, `saved override active`, `unavailable`, or `owner only` |
+| Static limit fields | CPU limit (`%`), memory limit (`%`), disk read/write limit (`MiB/s`), network sent/received limit (`MiB/s`). API values are bytes/s; the form shows binary MiB/s and converts on save and preview |
+| Hysteresis fields | Trigger samples, clear samples, clear margin (percent limits, `%`), clear margin (rate limits, ratio) |
+| Source line | Per field, shows `source: saved override`, `environment`, `config.toml`, `built-in default`, or `command line` from `sources` |
+| Inline errors | `422 invalid_parameter` responses map `details.fields` to the matching field's error line and set `aria-invalid`; the action line says `Check the highlighted values.` |
+| Preview controls | Window select `1h`, `6h`, `24h` (default), `7d`; button text follows the selection (`Preview last 24h` by default) |
+| Preview result | Read-only replay table with metric, current episode count, proposed episode count, plus `last <window> · <N> samples`. Empty sample window: `No samples in this window. Nothing was changed.` |
+| Save | Calls `PUT /api/v1/thresholds` with `{values}` and the CSRF header when present. Success updates the form, clears preview, shows `Saved. Effective thresholds updated.` (or the count of closed static episodes), then refreshes `/health` and charts so limit lines use the effective values |
+| Reset | Calls `DELETE /api/v1/thresholds`, restores base values in the form, clears preview, and refreshes health/charts |
+| Pre-save warning | Always visible before Save: saving closes open static-threshold episodes with end reason `manual` and resets trigger/clear counters; z-score state is not reset. Preview changes nothing |
+| Load failure | `Could not load thresholds. Check the database and try again.` and controls are disabled |
+
+State rules:
+
+- **`open` and `owner`:** full editor. Fields, buttons, and preview window are disabled while a request is busy or
+  after a load failure. Writes include `X-Resmon-CSRF` when the session has a CSRF token. A 401 sends the page to
+  `/login?next=/dashboard`.
+- **`demo`:** only `Sign in as owner to edit thresholds for this host.` The page must not request
+  `GET /api/v1/thresholds` or any threshold write/preview route, because guests get `401 unauthorized`. The
+  dashboard still draws the fixed sample threshold lines from the demo health payload.
+- **`locked`:** `/dashboard` redirects to `/login` before the panel is used.
+- In print/PDF output the panel stays, but the interactive controls and action line are hidden.
+- On narrow screens the field grids collapse to two columns, then one column below 460 px; the preview table
+  scrolls inside `.table-scroll`; buttons wrap without overlapping text.
