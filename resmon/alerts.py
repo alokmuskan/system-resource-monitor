@@ -542,16 +542,20 @@ class AlertService:
             if muted:
                 status = "suppressed"
                 reason = "muted"
-            elif trigger == "open" and cooldown_ms > 0 and event_id is not None:
-                if repository.recent_delivery_in_cooldown(
+            elif (
+                trigger == "open"
+                and cooldown_ms > 0
+                and event_id is not None
+                and repository.recent_delivery_in_cooldown(
                     con,
                     channel=channel,
                     rule=str(event.get("rule") or ""),
                     metric=str(event.get("metric") or ""),
                     since_ms=now - cooldown_ms,
-                ):
-                    status = "suppressed"
-                    reason = "cooldown"
+                )
+            ):
+                status = "suppressed"
+                reason = "cooldown"
             delivery_id = repository.insert_alert_delivery(
                 con,
                 event_id=None if event_id is None else int(event_id),

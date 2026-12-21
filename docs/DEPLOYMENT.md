@@ -171,6 +171,9 @@ from = ""                    # sender address
 to = []                      # list of recipient addresses
 use_tls = true               # STARTTLS (port 465 uses implicit TLS)
 
+[metrics]
+enabled = false              # v2 Phase 4: Prometheus GET /metrics; token from RESMON_METRICS_TOKEN (secret)
+
 [logging]
 path = "logs/resmon.log"      # P-30
 level = "INFO"
@@ -189,9 +192,10 @@ level = "INFO"
 | `RESMON_SESSION_SECRET` | (environment-only secret) | Sign sessions. Minimum 32 characters when auth is on; unset = random per process |
 | `RESMON_ALERT_WEBHOOK_URL` | (environment-only secret) | Webhook URL for `[alerts.webhook]`. The whole URL is secret because it can contain a token |
 | `RESMON_SMTP_PASSWORD` | (environment-only secret) | SMTP password for `[alerts.email]` when `username` is set |
+| `RESMON_METRICS_TOKEN` | (environment-only secret) | Bearer token for `GET /metrics` when `[metrics] enabled = true` |
 
-`RESMON_AUTH_PASSWORD`, `RESMON_SESSION_SECRET`, `RESMON_ALERT_WEBHOOK_URL`, and `RESMON_SMTP_PASSWORD` are
-secrets and stay out of `config.toml`. All other settings belong in the file, where they are documented and
+`RESMON_AUTH_PASSWORD`, `RESMON_SESSION_SECRET`, `RESMON_ALERT_WEBHOOK_URL`, `RESMON_SMTP_PASSWORD`, and
+`RESMON_METRICS_TOKEN` are secrets and stay out of `config.toml`. All other settings belong in the file, where they are documented and
 visible.
 
 #### Owner login and public sample demo
@@ -283,6 +287,14 @@ checked at startup for `config.toml`/environment values.
 - **Render/free hosting:** SQLite on a free Render instance is temporary. A saved override resets after a restart
   unless the disk is persistent or the values are copied to `config.toml` or environment settings. The demo and
   locked health payloads never expose owner thresholds.
+
+#### Prometheus metrics endpoint (v2 Phase 4)
+
+Set `[metrics] enabled = true` and `RESMON_METRICS_TOKEN`, restart, then scrape `GET /metrics` with
+`Authorization: Bearer <token>`. With auth off and no token, the endpoint is open for local use; with auth on, an
+owner session also works; demo guests never get it. On Render, add `RESMON_METRICS_TOKEN` as a secret environment
+variable and point Prometheus at the `https://` service URL. Scrape configuration, metric list, and the Grafana
+import steps are in [`PROMETHEUS.md`](PROMETHEUS.md).
 
 ### 3.4 Validation
 

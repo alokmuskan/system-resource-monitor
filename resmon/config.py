@@ -164,6 +164,13 @@ class AlertsConfig:
 
 
 @dataclass(frozen=True)
+class MetricsConfig:
+    # v2 Phase 4: Prometheus /metrics endpoint, off by default. The bearer token is the
+    # RESMON_METRICS_TOKEN secret and never lives in config.
+    enabled: bool = False
+
+
+@dataclass(frozen=True)
 class LoggingConfig:
     path: str = "logs/resmon.log"  # P-30
     level: str = "INFO"
@@ -176,6 +183,7 @@ class Config:
     api: ApiConfig = field(default_factory=ApiConfig)
     anomaly: AnomalyConfig = field(default_factory=AnomalyConfig)
     alerts: AlertsConfig = field(default_factory=AlertsConfig)
+    metrics: MetricsConfig = field(default_factory=MetricsConfig)
     logging: LoggingConfig = field(default_factory=LoggingConfig)
 
     @property

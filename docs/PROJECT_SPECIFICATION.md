@@ -92,7 +92,7 @@ adjustments, and sleep/hibernate create gaps that a naive implementation reports
 | Per-process disk and network attribution | Not available portably without ETW/eBPF; see §7 |
 | GPU, temperature, fan, battery telemetry | `psutil.sensors_*` is absent or unreliable on Windows |
 | Alert delivery (email, Slack, SMS, desktop notifications) | Detection is in scope. v2 Phase 2 adds optional webhook (generic, Slack, Discord) and email delivery, off by default; SMS and desktop delivery remain optional (OE-05) |
-| Cloud/remote storage, Prometheus/Grafana/ELK integration | Unnecessary infrastructure for a single-machine course project |
+| Cloud/remote storage, ELK integration | Unnecessary infrastructure for a single-machine course project. v2 Phase 4 adds an optional Prometheus `/metrics` endpoint (off by default) so existing tools can scrape current values; resmon does not push to remote storage |
 | Long-term capacity planning, forecasting, ML anomaly models | Out of objective OBJ-4's deterministic, auditable definition |
 | Mobile app, user accounts, RBAC | Not related to the objectives |
 | Log ingestion other than the application's own samples/events | Not a log management product |
@@ -101,9 +101,10 @@ adjustments, and sleep/hibernate create gaps that a naive implementation reports
 login (`RESMON_AUTH_PASSWORD`), signed sessions, and public sample demo mode (`api.public_demo = "sample"`).
 **Phase 2 is implemented:** optional webhook and email alert delivery (`[alerts]`, schema v4), off by default.
 **Phase 3 is implemented:** the dashboard threshold editor with saved overrides in `app_settings` (schema v5),
-source reporting, history replay preview, and live application without a restart. These are additive and stay
-off unless configured, so the **v1.0.0** scope and defaults above still describe local use. The later phases
-(Prometheus endpoint, per-volume/per-adapter views, capacity forecasting and HTML reports, `resmon watch`,
+source reporting, history replay preview, and live application without a restart. **Phase 4 is implemented:** an
+optional Prometheus `GET /metrics` endpoint (`[metrics] enabled`, `RESMON_METRICS_TOKEN`), off by default. These
+are additive and stay off unless configured, so the **v1.0.0** scope and defaults above still describe local use.
+The later phases (per-volume/per-adapter views, capacity forecasting and HTML reports, `resmon watch`,
 `resmon init`, container-aware metrics, multi-host) are **not implemented yet**. When a later v2 phase lands,
 update this specification first.
 
@@ -358,6 +359,20 @@ auth mode; `GET` is also owner-only in auth mode. Public demo guests get no real
 the demo health payload shows fixed built-in sample thresholds. The SQLite file on a free Render instance is
 temporary: a saved override resets when Render restarts unless the disk is persistent or the values are copied to
 `config.toml`/environment.
+
+### 6.5 v2 Phase 4 Prometheus metrics endpoint
+
+| Setting | Default | Rule |
+|---|---|---|
+| `metrics.enabled` | `false` | When false, `GET /metrics` returns `404` whatever the credentials |
+| `RESMON_METRICS_TOKEN` | unset | Environment-only secret. Scrapers send it as `Authorization: Bearer <token>`; compared in constant time and never logged or returned |
+
+Access when enabled: a matching bearer token always works; a wrong bearer token (or one sent while no token is
+configured) is rejected; without a bearer, local auth-off mode is open only when no token is set, and auth-on mode
+needs an owner session. Demo and locked guests always get `401`. The body uses the Prometheus text format
+(`text/plain; version=0.0.4`), reports only current values from the newest sample, omits unavailable values instead
+of writing `0`, and uses only the `version` and fixed `metric` group labels. NFR-10 is unchanged: the endpoint is
+inbound only and makes no outbound call. Operator guide: [`PROMETHEUS.md`](PROMETHEUS.md).
 
 ## 7. Units, timestamps, and data conventions
 

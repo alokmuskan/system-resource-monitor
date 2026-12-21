@@ -10,6 +10,41 @@ labelled explicitly, because a version number that implies working software when
 
 ## [Unreleased]
 
+### Added — v2 Phase 4: Prometheus metrics endpoint and Grafana example
+
+- **`GET /metrics`:** Prometheus text exposition (`text/plain; version=0.0.4; charset=utf-8`), off by default via
+  `[metrics] enabled = false`. 22 gauges: `resmon_info{version}`, CPU percent, memory used/total/available, swap
+  used, disk read/write and network sent/received bytes per second, disk-space used/total, context switches,
+  interrupts and system calls per second, process count, sample age, collector running, storage writable, open
+  anomaly episodes, stored samples, and `resmon_metric_available{metric}` for the five metric groups.
+- **Access:** `RESMON_METRICS_TOKEN` bearer token (environment-only secret, constant-time compare). A wrong bearer
+  token is always rejected. Without a bearer token, local auth-off mode is open when no token is set and auth-on
+  mode needs an owner session. Demo and locked guests get `401` with `WWW-Authenticate: Bearer`; the disabled
+  endpoint is `404`.
+- **No fake zeros, bounded labels:** unavailable values are omitted and their group's availability is `0`; a
+  missing database gives `resmon_storage_writable 0` with the counts omitted. Labels are limited to `version` and
+  the fixed metric-group names.
+- **Docs:** new `docs/PROMETHEUS.md` (access table, metric list, scrape config, Grafana import) and
+  `docs/examples/grafana-resmon.json`. The API specification, project specification §6.5, deployment guide,
+  `config.example.toml`, and README are updated. `API_SPECIFICATION.md` §2 now also lists the Phase 3 threshold
+  routes, and §7 no longer claims threshold writes are omitted.
+- **Measured:** on the development laptop with a live 1 s collector, 20 scrapes took a median of 7.4 ms (max 29 ms)
+  end to end with `curl`. A scrape body is about 3.5 KB. The official `prometheus_client` parser, used only for
+  this check and not added as a dependency, read all 22 families.
+- **Tests:** `tests/test_prometheus.py` adds 16 tests for config, disabled 404, open/token/auth/demo access, values
+  matching `/api/v1/samples/latest`, omitted unavailable values, empty and missing databases, bounded labels,
+  deterministic rendering and label escaping, and doc/Grafana metric names.
+
+### Fixed
+
+- **Starlette 1.x compatibility:** `create_app` registered demo cleanup with `app.add_event_handler`, which
+  Starlette 1.x (allowed by `fastapi>=0.115,<1.0`) removed. Creating the app in public sample demo mode then
+  raised `AttributeError`, so 4 tests failed. Cleanup now runs in a FastAPI `lifespan` handler, and a new test
+  checks that the demo temp directory is removed on shutdown.
+- **Lint:** `ruff check` flagged a nested `if` (SIM102) in alert cooldown suppression; it is now one condition with
+  the same behavior.
+- Full suite: 207 passed; `ruff check .` clean.
+
 ### Added — v2 Phase 3: dashboard threshold editor with history replay
 
 - **Threshold editor:** new full-width **Thresholds** panel on the dashboard with all ten editable static/hysteresis

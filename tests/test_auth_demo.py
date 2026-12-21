@@ -442,6 +442,16 @@ def test_demo_data_tops_up_samples_over_time(tmp_path: Any) -> None:
         demo.cleanup()
 
 
+def test_app_shutdown_removes_demo_temp_directory(tmp_path: Any) -> None:
+    # The lifespan handler must run DemoData.cleanup on shutdown (Starlette 1.x has no
+    # shutdown event hook, so this guards the replacement).
+    with api_client(tmp_path, demo="sample") as (client, _cfg, app):
+        assert client.get("/api/v1/health").status_code == 200
+        demo_dir = app.state.demo.path.parent
+        assert demo_dir.exists()
+    assert not demo_dir.exists()
+
+
 def test_no_password_keeps_open_mode_even_if_public_demo_set(tmp_path: Any) -> None:
     with api_client(tmp_path, auth_enabled=False, demo="sample") as (client, _cfg, _app):
         session = client.get("/api/v1/auth/session").json()

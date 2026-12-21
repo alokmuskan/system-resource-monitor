@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +32,8 @@ from resmon.api.auth import (
     session_cookie,
 )
 from resmon.api.demo import DemoData
+from resmon.api.metrics import router as metrics_router
+from resmon.api.metrics import token_from_env
 from resmon.api.routes import ApiError, router
 from resmon.collector.processes import ProcessMonitor
 from resmon.collector.runner import CollectorStatus, host_facts
@@ -113,6 +117,7 @@ def create_app(
     alerts: AlertService | None = None,
     alert_test_limiter: AlertTestLimiter | None = None,
     thresholds: ThresholdManager | None = None,
+    metrics_token: str | None = None,
 ) -> FastAPI:
     config = config or Config()
     auth = auth if auth is not None else AuthManager.from_env()
@@ -121,7 +126,18 @@ def create_app(
     demo_enabled = bool(auth.enabled and config.api.public_demo == "sample")
     demo_obj = demo if demo is not None else (DemoData(config) if demo_enabled else None)
     docs = config.api.docs_enabled
+
+    @asynccontextmanager
+    async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
+        # Lifespan replaces the shutdown event hook that Starlette 1.x removed.
+        try:
+            yield
+        finally:
+            if demo_obj is not None:
+                demo_obj.cleanup()
+
     app = FastAPI(
+        lifespan=_lifespan,
         title="resmon - Real-Time System Resource Monitoring",
         version=__version__,
         description="Read-only API of the resmon system resource monitor (contract v1).",
@@ -140,10 +156,10 @@ def create_app(
         clock=lambda: alert_service.now_ms() / 1000.0
     )
     app.state.demo_enabled = demo_enabled
+    # Secret bearer token for /metrics (v2 Phase 4); None means no token is configured.
+    app.state.metrics_token = metrics_token if metrics_token else token_from_env()
     app.state.demo = demo_obj
     app.state.system = {**system_facts(config), "processes_enabled": processes is not None}
-    if demo_obj is not None:
-        app.add_event_handler("shutdown", demo_obj.cleanup)
 
     @app.exception_handler(ApiError)
     async def _api_error(_: Request, exc: ApiError) -> JSONResponse:
@@ -207,6 +223,7 @@ def create_app(
 
     app.add_middleware(GZipMiddleware, minimum_size=500)
     app.include_router(router)
+    app.include_router(metrics_router)
 
     assets = Path(static_dir) if static_dir else STATIC_DIR
     if assets.is_dir():

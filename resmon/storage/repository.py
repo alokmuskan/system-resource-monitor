@@ -514,6 +514,11 @@ def count_open_events(con: sqlite3.Connection) -> int:
         "SELECT COUNT(*) FROM anomaly_events WHERE ended_at_ms IS NULL").fetchone()[0])
 
 
+def count_samples(con: sqlite3.Connection) -> int:
+    """Stored sample rows; the ``/metrics`` scrape needs only this, not ``table_counts``."""
+    return int(con.execute("SELECT COUNT(*) FROM samples").fetchone()[0])
+
+
 # --------------------------------------------------------------------------------------
 # Summary statistics (§6.4)
 # --------------------------------------------------------------------------------------

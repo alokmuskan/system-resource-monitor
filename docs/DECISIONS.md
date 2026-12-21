@@ -884,6 +884,34 @@ saved from the form.
 
 ---
 
+## D-038 — v2 Prometheus endpoint: root path, strict bearer rule, omitted values
+
+**Date.** 2026-12-22 · **Status.** Accepted
+
+**Context.** v2 Phase 4 exposes current readings to Prometheus without new dependencies. The roadmap left the
+route location, the behavior of a wrong bearer token sent with a valid session, the response when the database is
+missing, and how kernel metrics without an availability group are treated.
+
+**Decision.** The route is `GET /metrics` at the root, outside the versioned JSON contract and hidden from
+OpenAPI, because the Prometheus convention is `/metrics`. The text is rendered by hand (no `prometheus_client`,
+V2-D05); a test parses it strictly, and it was also checked once with the official parser outside the project.
+A presented `Authorization: Bearer` header is decisive: it must equal `RESMON_METRICS_TOKEN`, and a wrong token is
+rejected even with an owner cookie, so a misconfigured scraper fails loudly. Other schemes are ignored and fall to
+the session rules. Bearer access always reads the real database, never the demo sample. If the database cannot be
+opened the scrape still returns `200` with `resmon_storage_writable 0` and the counts omitted, so Prometheus records
+the failure instead of marking the target down. A group with availability other than `ok` has all of its values
+omitted; kernel metrics have no group and are omitted only when `NULL`. All metrics are gauges, including rates,
+because the collector already stores per-interval averages. Demo cleanup moved to a FastAPI `lifespan` handler in
+the same change, because Starlette 1.x (allowed by `fastapi<1.0`) removed `add_event_handler`.
+
+**Consequences.** (+) No new dependency; scrape cost is three indexed or bounded queries. (+) No fake zeros, and
+labels cannot leak host details. (−) Values are current only; no histograms or history over `/metrics`. (−) The
+token is static; rotating it means changing the environment variable and restarting.
+
+**Related.** V2-D04, V2-D05, `ROADMAP_V2.md` Phase 4, `API_SPECIFICATION.md` §4.12, `PROMETHEUS.md`.
+
+---
+
 ## Open decisions (none remaining)
 
 All six items raised during the documentation phase are now closed. `PROJECT_SPECIFICATION.md` §13 keeps the

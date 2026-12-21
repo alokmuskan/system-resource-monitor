@@ -89,6 +89,9 @@ from = ""                    # sender address
 to = []                      # list of recipient addresses
 use_tls = true               # STARTTLS (port 465 uses implicit TLS)
 
+[metrics]
+enabled = false              # v2 Phase 4: Prometheus GET /metrics; token from RESMON_METRICS_TOKEN (secret)
+
 [logging]
 path = "logs/resmon.log"      # P-30
 level = "INFO"

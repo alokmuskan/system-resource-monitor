@@ -63,10 +63,15 @@ by the contract test T-API-09, which asserts the presence and required fields of
 | 14 | POST | `/api/v1/alerts/test` | Send one test message to a ready channel (owner only, rate-limited) | on Send test |
 | 15 | POST | `/api/v1/alerts/mute` | Set the mute end time from `minutes` or `until_ms` (owner only) | on Mute |
 | 16 | DELETE | `/api/v1/alerts/mute` | Clear the mute (owner only) | on Clear mute |
+| 17 | GET | `/api/v1/thresholds` | Effective and configured thresholds, value sources, and bounds (owner only in auth mode) | when the Thresholds panel opens |
+| 18 | PUT | `/api/v1/thresholds` | Validate, save, and live-apply a threshold override (owner only) | on Save |
+| 19 | DELETE | `/api/v1/thresholds` | Remove the override and restore configured values (owner only) | on Reset |
+| 20 | POST | `/api/v1/thresholds/preview` | Read-only history replay of current vs. proposed values (owner only) | on Preview |
+| 21 | GET | `/metrics` | Prometheus text exposition, off by default (§4.12; not part of the JSON API) | never; scraped by Prometheus |
 
 Deliberately absent: other mutation endpoints (pause/resume is OE-06), history delete endpoints (pruning is a CLI/ops
 concern), per-process endpoints (OE-01), and export endpoints (OE-02) when not enabled. Mutations exist only for
-owner login, alert test, alarm mute, and dashboard settings in later v2 phases.
+owner login/logout, alert test, alarm mute, and the threshold override.
 
 ---
 
@@ -714,6 +719,36 @@ touch live detector state. Response:
 `[from_ms, to_ms]` range. `current.values` are the effective values before the proposal; `proposed.values` are
 the complete proposed effective set. The preview window is bounded to 7 days by the allowed `window` values.
 
+### 4.12 `GET /metrics` — Prometheus exposition (v2 Phase 4)
+
+Served at the root path, outside `/api/v1`, because it is not part of the JSON contract. Hidden from the OpenAPI
+schema. Full operator guide: `PROMETHEUS.md`.
+
+| Condition | Response |
+|---|---|
+| `[metrics] enabled = false` (default) | `404 not_found` (JSON envelope) |
+| `Authorization: Bearer <token>` equal to `RESMON_METRICS_TOKEN` (constant-time compare) | `200` |
+| Bearer token present but wrong, or present while no token is configured | `401 unauthorized` |
+| No bearer; auth off and no token configured | `200` |
+| No bearer; auth off and a token configured | `401 unauthorized` |
+| No bearer; auth on and an owner session | `200` |
+| No bearer; demo guest or locked visitor | `401 unauthorized` |
+
+Every `401` carries `WWW-Authenticate: Bearer realm="resmon"`. A `200` has content type
+`text/plain; version=0.0.4; charset=utf-8` and always reports the real host, never demo data.
+
+Body: one `# HELP` and one `# TYPE … gauge` line per metric, then its sample line. Metric names, units, and the
+availability rule are listed in `PROMETHEUS.md` §3. Each scrape opens one read-only connection and runs three
+small queries (newest sample, sample row count, open episode count).
+
+- A missing value is omitted, never written as `0` (same rule as API-04). `resmon_metric_available{metric=…}` is
+  `0` for a group whose availability in the newest sample is not `ok`, and all of that group's values are omitted.
+- If the database cannot be opened, the response is still `200` with `resmon_storage_writable 0`; the count
+  metrics are omitted.
+- Labels are limited to `version` and `metric` (the five fixed group names). No host, path, interface, or process
+  name appears in the body.
+- `resmon_collector_running` uses the same running/stalled/stopped rule as `/api/v1/health`.
+
 ---
 
 ## 5. Behaviour that clients may rely on
@@ -769,7 +804,7 @@ shell.
 | WebSocket/SSE | Polling is sufficient at a 1 s display granularity and is stateless (`TECH_STACK.md` §6.3) |
 | Cursor pagination | A bounded `limit` with a time range covers every real query; events are rare |
 | Multi-user accounts and API tokens | v2 Phase 1 adds one shared owner password with session cookies; multiple accounts and long-lived tokens stay out of scope |
-| Write endpoints for thresholds | Thresholds are configuration, not runtime state; changing them mid-run would make episodes incomparable |
+| Write endpoints for other settings | v2 Phase 3 made the ten static/hysteresis thresholds editable (§4.11) and closes open static episodes on change so episodes stay comparable; z-score and other settings stay in `config.toml` |
 
 ---
 

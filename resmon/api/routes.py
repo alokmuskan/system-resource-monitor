@@ -259,6 +259,15 @@ def _range(from_ms: int | None, to_ms: int | None, default_span_ms: int) -> tupl
 # --------------------------------------------------------------------------------------
 
 
+def collector_state(status: CollectorStatus, age_ms: int | None, interval_ms: int) -> str:
+    """``running``, ``stalled`` or ``stopped``; shared by ``/health`` and ``/metrics``."""
+    if not status.expected or status.state == "failed":
+        return "stopped"
+    if age_ms is not None and age_ms > max(3 * interval_ms, 5000):
+        return "stalled"
+    return "running"
+
+
 @router.get("/health")
 def api_health(request: Request) -> dict[str, Any]:
     """Liveness and degradation report (FR-20). Always 200; ``status`` carries the verdict."""
@@ -295,15 +304,9 @@ def api_health(request: Request) -> dict[str, Any]:
     age = None if last_ts is None else max(0, now - last_ts)
     interval = config.collector.interval_ms
 
-    if not status.expected:
-        state = "stopped"
-    elif status.state == "failed":
-        state = "stopped"
+    state = collector_state(status, age, interval)
+    if status.expected and status.state == "failed":
         warnings.append(f"collector failed: {status.last_error}")
-    elif age is not None and age > max(3 * interval, 5000):
-        state = "stalled"
-    else:
-        state = "running"
 
     availability = dict(latest["availability"]) if latest else {}
     for group, value in availability.items():

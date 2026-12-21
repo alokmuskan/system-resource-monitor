@@ -9,7 +9,7 @@
 | Target release | 2.0.0 |
 | Depends on | `PROJECT_SPECIFICATION.md`, `TECH_STACK.md`, `API_SPECIFICATION.md`, `DATABASE_DESIGN.md`, `DASHBOARD_SPECIFICATION.md` |
 
-**Planning document.** Phases 1, 2, and 3 are implemented (2026-12-22). The remaining phases are planned. For
+**Planning document.** Phases 1, 2, 3, and 4 are implemented (2026-12-22). The remaining phases are planned. For
 current behavior, `PROJECT_SPECIFICATION.md` and `CHANGELOG.md` are the source of truth. This document defines the v2 scope
 changes, phase order, and acceptance conditions. When a phase is implemented, update the specification set and
 `CHANGELOG.md` with the exact behavior that landed.
@@ -42,7 +42,7 @@ is complete. v1.0.0 keeps its original scope.
 | 1 | Login and public sample demo mode | P0 | Medium | **Done** (2026-12-22) | `Add owner login and public sample demo mode` |
 | 2 | Alert delivery outside the browser | P1 | Medium | **Done** (2026-12-22) | `Add webhook and email alert delivery` |
 | 3 | Threshold editor in the dashboard | P1 | Medium | **Done** (2026-12-22) | `Add dashboard threshold editor with history replay` |
-| 4 | Prometheus metrics endpoint | P1 | Low–medium | Planned | `Add Prometheus metrics endpoint and Grafana example` |
+| 4 | Prometheus metrics endpoint | P1 | Low–medium | **Done** (2026-12-22) | `Add Prometheus metrics endpoint and Grafana example` |
 | 5 | Per-volume storage and per-adapter network views | P2 | Medium | Planned | `Add per-volume and per-adapter network views` |
 | 6 | Capacity forecast and standalone HTML reports | P2 | Medium | Planned | `Add capacity forecast and HTML reports` |
 | 7 | `resmon watch` terminal view | P3 | Low | Planned | `Add resmon watch terminal view` |
@@ -53,8 +53,8 @@ is complete. v1.0.0 keeps its original scope.
 Priority: P0 = security or release blocker; P1 = high user value; P2 = strong product depth; P3 = small usability
 wins; Stretch = large or platform-specific work. Commit messages are drafts for the completed diff. After each
 phase, the assistant writes the final commit message based on the files and tests that actually landed. `git commit`
-runs only when the owner asks. Phases 1, 2, and 3 are implemented; see `CHANGELOG.md` for the exact behavior and
-`API_SPECIFICATION.md` for the session state names, alert endpoint shapes, and threshold routes.
+runs only when the owner asks. Phases 1, 2, 3, and 4 are implemented; see `CHANGELOG.md` for the exact behavior and
+`API_SPECIFICATION.md` for the session state names, alert endpoint shapes, threshold routes, and `/metrics` rules.
 
 ### 2.1 Common phase gate
 
@@ -358,13 +358,24 @@ No new dashboard panel is required in this phase; docs show how to confirm the e
 
 ### 6.4 Acceptance checklist
 
-- [ ] `/metrics` is 404 when disabled; valid output and content type when enabled.
-- [ ] Bearer token works; missing or wrong token is rejected; auth and demo rules are covered by tests.
-- [ ] Text output parses cleanly and numeric values match the latest API sample for the same database.
-- [ ] Missing metrics are omitted and availability is 0, never a fake zero.
-- [ ] No secrets, host names, paths, interface names, or process names appear in labels or output.
-- [ ] Example Prometheus config and Grafana JSON are valid and use only emitted metric names.
-- [ ] No new Python dependency is added.
+- [x] `/metrics` is 404 when disabled; valid output and content type when enabled.
+- [x] Bearer token works; missing or wrong token is rejected; auth and demo rules are covered by tests.
+- [x] Text output parses cleanly and numeric values match the latest API sample for the same database.
+- [x] Missing metrics are omitted and availability is 0, never a fake zero.
+- [x] No secrets, host names, paths, interface names, or process names appear in labels or output.
+- [x] Example Prometheus config and Grafana JSON are valid and use only emitted metric names.
+- [x] No new Python dependency is added.
+
+**Implementation note (2026-12-22).** `resmon/api/metrics.py` serves `GET /metrics` at the root path (outside
+`/api/v1`, hidden from OpenAPI). `[metrics] enabled = false` by default; the token is read from
+`RESMON_METRICS_TOKEN` when the app is created. A presented bearer token must match (`hmac.compare_digest`) and
+never falls back to session rules; without one, auth-off mode is open only when no token is set and auth-on mode
+needs an owner session. Demo and locked guests get `401` with `WWW-Authenticate: Bearer`. The bearer token always
+returns real host data, never demo data. 22 gauges (one `HELP`/`TYPE` pair each) come from one read-only
+connection and three small queries. A group whose newest-sample availability is not `ok` has all of its values
+omitted and `resmon_metric_available{metric=…} 0`; a missing database yields `resmon_storage_writable 0` with the
+counts omitted. `resmon_collector_running` reuses the `/health` running/stalled rule (`collector_state`). No
+`/metrics` dashboard panel was added. See `PROMETHEUS.md`, `API_SPECIFICATION.md` §4.12, and D-038.
 
 **Commit message after completion:** `Add Prometheus metrics endpoint and Grafana example`
 

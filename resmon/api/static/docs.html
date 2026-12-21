@@ -363,6 +363,9 @@ from = ""
 to = []
 use_tls = true
 
+[metrics]
+enabled = false              <span class="c"># Prometheus GET /metrics; token from RESMON_METRICS_TOKEN only</span>
+
 [logging]
 path = "logs/resmon.log"
 level = "INFO"</code></pre>
@@ -383,6 +386,7 @@ level = "INFO"</code></pre>
               <tr><td><code>RESMON_SESSION_SECRET</code></td><td>secret, no TOML key</td><td>Sign sessions. Minimum 32 characters when auth is on. Unset means sessions end on restart.</td></tr>
               <tr><td><code>RESMON_ALERT_WEBHOOK_URL</code></td><td>secret, no TOML key</td><td>Webhook URL for <code>[alerts.webhook]</code> (generic, Slack, or Discord). The whole URL is secret.</td></tr>
               <tr><td><code>RESMON_SMTP_PASSWORD</code></td><td>secret, no TOML key</td><td>SMTP password for <code>[alerts.email]</code> when <code>username</code> is set.</td></tr>
+              <tr><td><code>RESMON_METRICS_TOKEN</code></td><td>secret, no TOML key</td><td>Bearer token for <code>GET /metrics</code> when <code>[metrics] enabled = true</code>.</td></tr>
             </tbody>
           </table>
         </div>
@@ -601,6 +605,7 @@ level = "INFO"</code></pre>
               <tr><td><span class="method">PUT</span> <code>/api/v1/thresholds</code></td><td>Validate and save an override from <code>{"values": {...}}</code>, close open static episodes with end reason <code>manual</code>, and apply live. Returns the effective settings plus <code>closed_events</code>. Owner only when auth is on; needs CSRF.</td></tr>
               <tr><td><span class="method">DELETE</span> <code>/api/v1/thresholds</code></td><td>Remove the saved override and restore configured values. Owner only when auth is on; needs CSRF.</td></tr>
               <tr><td><span class="method">POST</span> <code>/api/v1/thresholds/preview</code></td><td>Read-only replay of recorded samples for proposed values over <code>1h</code>, <code>6h</code>, <code>24h</code> (default), or <code>7d</code>. Returns current vs. proposed static episode counts per metric. Owner only when auth is on; needs CSRF.</td></tr>
+              <tr><td><span class="method">GET</span> <code>/metrics</code></td><td>Prometheus text format, off unless <code>[metrics] enabled = true</code> (404 otherwise). Needs <code>Authorization: Bearer</code> with <code>RESMON_METRICS_TOKEN</code>, an owner session, or local auth-off mode with no token. Demo guests get 401. Unavailable values are omitted, never 0.</td></tr>
             </tbody>
           </table>
         </div>

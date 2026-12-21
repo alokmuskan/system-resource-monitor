@@ -35,11 +35,11 @@ load can take 30–60 seconds, and its SQLite history resets when Render restart
 `collector/`, `storage/`, `anomaly/`); `ruff check .` is clean. Not implemented in v1.0: OE-04 per-interface
 network, OE-06 pause/resume, OE-07 adaptive sampling, OE-08/09 (out of scope for v1.0).
 
-**v2 progress:** Phase 1 (owner login and public sample demo mode), Phase 2 (webhook and email alert delivery), and
-Phase 3 (dashboard threshold editor with history replay) are done. The remaining phases are Prometheus endpoint,
-per-volume and per-adapter views, capacity forecast and HTML reports, `resmon watch`, `resmon init`,
+**v2 progress:** Phase 1 (owner login and public sample demo mode), Phase 2 (webhook and email alert delivery),
+Phase 3 (dashboard threshold editor with history replay), and Phase 4 (Prometheus metrics endpoint) are done. The
+remaining phases are per-volume and per-adapter views, capacity forecast and HTML reports, `resmon watch`, `resmon init`,
 container-aware metrics, and multi-host monitoring. See [`docs/ROADMAP_V2.md`](docs/ROADMAP_V2.md) for scope,
-order, and acceptance tests. The full test suite is 190 tests.
+order, and acceptance tests. The full test suite is 207 tests.
 
 ### Measured on the development laptop (12 logical CPUs, Windows 11)
 
@@ -143,6 +143,15 @@ unless the disk is persistent or the values are copied to `config.toml` or envir
 the signed-in owner can read or change thresholds; demo guests see an owner sign-in note instead. Preview is
 read-only and bounded to 7 days. See [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) for details.
 
+### Prometheus and Grafana
+
+Set `[metrics] enabled = true` in `config.toml` and a secret `RESMON_METRICS_TOKEN`, then scrape `GET /metrics`
+with `Authorization: Bearer <token>`. The endpoint is off by default, returns the current readings in the
+Prometheus text format, omits unavailable values instead of reporting `0`, and never labels anything with host
+names, paths, interfaces, or process names. Demo guests never get it. Scrape config, the metric list, and an
+importable Grafana dashboard ([`docs/examples/grafana-resmon.json`](docs/examples/grafana-resmon.json)) are in
+[`docs/PROMETHEUS.md`](docs/PROMETHEUS.md).
+
 **Live demo:** [https://resmon-ztd2.onrender.com/](https://resmon-ztd2.onrender.com/) — overview page, dashboard, docs and API on the hosted server.
 
 **Demo script:** follow [`docs/DEMO.md`](docs/DEMO.md) — 14 steps, about 5 minutes, written so anyone can run it.
@@ -229,13 +238,13 @@ resmon/
                processes.py (top processes, OE-01)
   anomaly/     rules.py (threshold / z-score arithmetic), detector.py (episode state machine)
   storage/     db.py (connections, schema, migration), repository.py (every SQL statement)
-  api/         app.py, routes.py, schemas.py, static/ (landing, dashboard, docs, shared site.css/site.js,
+  api/         app.py, routes.py, schemas.py, metrics.py (Prometheus /metrics), static/ (landing, dashboard, docs, shared site.css/site.js,
                dashboard styles.css/app.js, logo assets + vendored Chart.js)
   cli.py, config.py, logging_setup.py, export.py (CSV/JSON, OE-02), calibrate.py (threshold suggestions)
 scripts/generate_load.py   controlled CPU / memory / disk / network load for demos and calibration
 scripts/measure.py         records every performance requirement as a measured number (Phase 7 evidence)
 tests/                     pytest suite (fakes for clock and psutil; no real waiting)
-docs/                      specification set (below), DEMO.md, evidence/measurements.md, images/
+docs/                      specification set (below), DEMO.md, PROMETHEUS.md, examples/, evidence/, images/
 ```
 
 `data/` (database) and `logs/` are created at runtime and are git-ignored.
@@ -254,8 +263,9 @@ Start with the specification; it wins every disagreement.
 | [`API_SPECIFICATION.md`](docs/API_SPECIFICATION.md) | Endpoints, payloads, error envelope |
 | [`DASHBOARD_SPECIFICATION.md`](docs/DASHBOARD_SPECIFICATION.md) | Panels, states, formatting, accessibility |
 | [`DEPLOYMENT.md`](docs/DEPLOYMENT.md) | Install, configuration, operations, troubleshooting |
+| [`PROMETHEUS.md`](docs/PROMETHEUS.md) | `/metrics` access rules, metric list, Prometheus scrape config, Grafana import |
 | [`IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md), [`TESTING_PLAN.md`](docs/TESTING_PLAN.md) | Phases and test catalogue |
-| [`ROADMAP_V2.md`](docs/ROADMAP_V2.md) | v2 phases, settings, and acceptance checklists (Phase 1 done; later phases planned) |
+| [`ROADMAP_V2.md`](docs/ROADMAP_V2.md) | v2 phases, settings, and acceptance checklists (Phases 1–4 done; later phases planned) |
 | [`TECH_STACK.md`](docs/TECH_STACK.md), [`DECISIONS.md`](docs/DECISIONS.md), [`CHANGELOG.md`](docs/CHANGELOG.md) | Why, what was decided, what changed |
 
 ## Platform support
