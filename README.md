@@ -32,8 +32,13 @@ load can take 30–60 seconds, and its SQLite history resets when Render restart
 | 7 | Hardening and acceptance evidence | Done: every NFR measured ([`docs/evidence/measurements.md`](docs/evidence/measurements.md)), results log filled, demo script written. **Owner step left:** calibrate thresholds on the demo machine (D-014) |
 
 **Version 1.0.0.** `pytest -q` runs 150 tests in under 10 seconds, 88 % line coverage (87–100 % on
-`collector/`, `storage/`, `anomaly/`); `ruff check .` is clean. Not implemented: OE-04 per-interface network,
-OE-06 pause/resume, OE-07 adaptive sampling, OE-08/09 (out of scope).
+`collector/`, `storage/`, `anomaly/`); `ruff check .` is clean. Not implemented in v1.0: OE-04 per-interface
+network, OE-06 pause/resume, OE-07 adaptive sampling, OE-08/09 (out of scope for v1.0).
+
+**v2 roadmap (planned, not implemented):** login and public sample demo mode, alert delivery, dashboard
+threshold editor, Prometheus endpoint, per-volume and per-adapter views, capacity forecast and HTML reports,
+`resmon watch`, `resmon init`, container-aware metrics, and multi-host monitoring. See
+[`docs/ROADMAP_V2.md`](docs/ROADMAP_V2.md) for scope, order, and acceptance tests.
 
 ### Measured on the development laptop (12 logical CPUs, Windows 11)
 
@@ -176,6 +181,7 @@ Start with the specification; it wins every disagreement.
 | [`DASHBOARD_SPECIFICATION.md`](docs/DASHBOARD_SPECIFICATION.md) | Panels, states, formatting, accessibility |
 | [`DEPLOYMENT.md`](docs/DEPLOYMENT.md) | Install, configuration, operations, troubleshooting |
 | [`IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md), [`TESTING_PLAN.md`](docs/TESTING_PLAN.md) | Phases and test catalogue |
+| [`ROADMAP_V2.md`](docs/ROADMAP_V2.md) | Planned v2 features, phase order, settings, and acceptance checklists (not implemented yet) |
 | [`TECH_STACK.md`](docs/TECH_STACK.md), [`DECISIONS.md`](docs/DECISIONS.md), [`CHANGELOG.md`](docs/CHANGELOG.md) | Why, what was decided, what changed |
 
 ## Platform support

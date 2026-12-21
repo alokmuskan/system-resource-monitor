@@ -10,7 +10,13 @@ labelled explicitly, because a version number that implies working software when
 
 ## [Unreleased]
 
-Nothing yet.
+### Added (documentation only)
+
+- **v2 feature roadmap:** [`docs/ROADMAP_V2.md`](ROADMAP_V2.md) defines 10 planned phases (login and public sample
+  demo, alert delivery, threshold editor, Prometheus endpoint, per-volume/per-adapter views, capacity forecast and
+  HTML reports, `resmon watch`, `resmon init`, container-aware metrics, multi-host monitoring), with settings,
+  security rules, and acceptance checklists. The roadmap is also linked from `README.md` and the specification.
+  **No v2 feature is implemented yet.**
 
 ---
 

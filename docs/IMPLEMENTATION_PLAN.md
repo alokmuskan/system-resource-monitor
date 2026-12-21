@@ -7,9 +7,12 @@
 | Depends on | All specification documents; `TESTING_PLAN.md` (case IDs) |
 | Last updated | 2026-10-25 |
 
-**Nothing below is implemented yet.** This plan exists so that implementation proceeds in an order where every
-phase produces something verifiable, and so that visualization work cannot start before the numbers behind it
-are correct.
+> **Status note (2026-12-22):** This is the historical v1 implementation plan. v1.0.0 is complete. Planned v2 work
+> is in [`ROADMAP_V2.md`](ROADMAP_V2.md) and is not implemented yet.
+
+**Nothing below was implemented when this v1 plan was written.** This plan exists so that implementation proceeds
+in an order where every phase produces something verifiable, and so that visualization work cannot start before
+the numbers behind it are correct.
 
 ---
 

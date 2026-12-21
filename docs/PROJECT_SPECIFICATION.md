@@ -97,6 +97,11 @@ adjustments, and sleep/hibernate create gaps that a naive implementation reports
 | Mobile app, user accounts, RBAC | Not related to the objectives |
 | Log ingestion other than the application's own samples/events | Not a log management product |
 
+> **v2 note (2026-12-22):** [`ROADMAP_V2.md`](ROADMAP_V2.md) plans login and a sample-data public demo, alert
+delivery, a threshold editor, a Prometheus endpoint, per-volume/per-adapter views, capacity forecasting and HTML
+reports, `resmon watch`, `resmon init`, container-aware metrics, and multi-host monitoring. These items remain
+out of scope for **v1.0.0** and are **not implemented yet**. When a v2 phase lands, update this specification first.
+
 ### 3.3 Essential vs. optional features
 
 **Essential (required for a passing deliverable).** FR-01 … FR-19 in §5.1.
