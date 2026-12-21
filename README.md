@@ -8,6 +8,11 @@ Course project for Operating Systems (topic G-3). The design keeps the OS mechan
 comes from, why rates need two counter readings, what happens when a counter resets or the machine sleeps —
 and what the kernel itself is doing (context switches, interrupts, system calls, per-core load).
 
+**Live demo:** [https://resmon-ztd2.onrender.com/](https://resmon-ztd2.onrender.com/)
+
+The demo shows the machine that hosts it, not your computer. It runs on a free Render instance: the first
+load can take 30–60 seconds, and its SQLite history resets when Render restarts the service.
+
 ![Dashboard: live charts with threshold lines, anomaly bands, kernel activity and the per-core heatmap](docs/images/dashboard-dark.png)
 
 ---
@@ -59,7 +64,9 @@ Open **http://127.0.0.1:8000** for the overview page, then **Launch Dashboard** 
 documentation is at `/docs`; Swagger UI is at `/api/docs`. Stop with Ctrl+C (the run and any open episode are
 closed cleanly).
 
-**Live demo:** follow [`docs/DEMO.md`](docs/DEMO.md) — 14 steps, about 5 minutes, written so anyone can run it.
+**Live demo:** [https://resmon-ztd2.onrender.com/](https://resmon-ztd2.onrender.com/) — overview page, dashboard, docs and API on the hosted server.
+
+**Demo script:** follow [`docs/DEMO.md`](docs/DEMO.md) — 14 steps, about 5 minutes, written so anyone can run it.
 
 ### Calibrating thresholds for your machine
 
@@ -122,7 +129,8 @@ Global options: `--config PATH`, `--db PATH`, `--log-level LEVEL`. `run`, `colle
 |---|---|
 | Measure | CPU % (whole machine and per logical core), RAM used/available/total, swap, disk read/write throughput, disk occupancy, network sent/received, context switches/s, interrupts/s, system calls/s, process count |
 | Remember | Every sample in SQLite with a UTC millisecond timestamp, plus collector-run records so gaps are explainable. Samples are kept 7 days, events and runs 90 days |
-| Show | Browser dashboard: KPI tiles, CPU / memory / disk / network / kernel-activity charts with threshold lines and anomaly bands, per-core heatmap, top processes, events with drill-down, window statistics, CSV/JSON downloads, light/dark theme, printable report |
+| Show | Public landing page at `/`, hand-written documentation at `/docs`, Swagger UI at `/api/docs`, and a live dashboard at `/dashboard`: KPI strip, CPU / memory / disk / network / kernel-activity charts with threshold lines and anomaly bands, per-core heatmap, top processes, events with drill-down, window statistics, CSV/JSON downloads, light/dark theme, printable report |
+| Look | One shared visual system across the landing page, docs and dashboard: warm paper and ink colors, orange brand mark and favicon, serif headings, mono labels, flat ruled panels, responsive layout, and light/dark themes |
 | Notice | Static thresholds (CPU 85 %, RAM 90 %, disk 20 MiB/s, network 5 MiB/s) and a rolling z-score, with hysteresis, producing episodes with start, end, peak, severity, the rule that fired, and (with `--processes`) the programs responsible. Optional desktop notifications |
 | Degrade honestly | A metric the platform cannot provide is shown as "unavailable" with a reason, and a collection gap breaks the chart line. Neither is ever drawn as `0` |
 
@@ -142,7 +150,8 @@ resmon/
                processes.py (top processes, OE-01)
   anomaly/     rules.py (threshold / z-score arithmetic), detector.py (episode state machine)
   storage/     db.py (connections, schema, migration), repository.py (every SQL statement)
-  api/         app.py, routes.py, schemas.py, static/ (overview, dashboard, docs, logo + vendored Chart.js)
+  api/         app.py, routes.py, schemas.py, static/ (landing, dashboard, docs, shared site.css/site.js,
+               dashboard styles.css/app.js, logo assets + vendored Chart.js)
   cli.py, config.py, logging_setup.py, export.py (CSV/JSON, OE-02), calibrate.py (threshold suggestions)
 scripts/generate_load.py   controlled CPU / memory / disk / network load for demos and calibration
 scripts/measure.py         records every performance requirement as a measured number (Phase 7 evidence)
