@@ -86,11 +86,24 @@ Precedence (normative, `TECH_STACK.md` §7): **CLI flag > environment variable >
 ### 3.1 Creating a config file
 
 ```bash
-cp config.example.toml config.toml
+python -m resmon init                         # guided prompts (v2 Phase 8)
+python -m resmon init --non-interactive       # all defaults, no prompts (scripts, CI)
+cp config.example.toml config.toml            # or copy the fully commented reference
 ```
 
 `config.toml` is optional: the built-in defaults are exactly the values in `PROJECT_SPECIFICATION.md` §6.
-Copying it is the recommended way to make the settings visible and editable.
+
+`resmon init [--config PATH] [--force] [--non-interactive]` asks for the bind host and port, sampling interval,
+sample retention, the six static thresholds (rates in MiB/s) and the database path. Each default comes from the
+built-in config and each answer is checked with the real validation; an invalid answer is asked again. A host other
+than loopback prints a warning to set `RESMON_AUTH_PASSWORD` first. It then takes one reading with the chosen
+settings (one interval long) and shows CPU, memory, disk space and any metric that is unavailable here; a probe
+failure is reported but does not stop the file from being written. The file contains only the chosen keys, is
+re-read by the real loader from a temporary file, and then atomically replaces the target. If the target exists,
+init stops without changes unless `--force` is given; `--force` first copies it to
+`config.toml.bak-YYYYMMDD-HHMMSS`. Exit code `2` means nothing was written (existing file, input ended, or a write
+or validation failure). No password, token or webhook URL is asked for or written. A relative database path is
+resolved against the folder `resmon` is started from, not the folder of the config file.
 
 ### 3.2 Full reference (defaults)
 

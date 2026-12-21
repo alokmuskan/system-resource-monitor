@@ -37,10 +37,10 @@ network, OE-06 pause/resume, OE-07 adaptive sampling, OE-08/09 (out of scope for
 
 **v2 progress:** Phase 1 (owner login and public sample demo mode), Phase 2 (webhook and email alert delivery),
 Phase 3 (dashboard threshold editor with history replay), Phase 4 (Prometheus metrics endpoint), Phase 5
-(live per-volume and per-adapter views), Phase 6 (capacity forecast and HTML reports), and Phase 7 (`resmon watch`
-terminal view) are done. The remaining phases are `resmon init`, container-aware metrics, and multi-host
-monitoring. See [`docs/ROADMAP_V2.md`](docs/ROADMAP_V2.md) for scope, order, and acceptance tests. The full test
-suite is 263 tests.
+(live per-volume and per-adapter views), Phase 6 (capacity forecast and HTML reports), Phase 7 (`resmon watch`
+terminal view), and Phase 8 (`resmon init` setup wizard) are done. The remaining phases are container-aware metrics
+and multi-host monitoring. See [`docs/ROADMAP_V2.md`](docs/ROADMAP_V2.md) for scope, order, and acceptance tests.
+The full test suite is 280 tests.
 
 ### Measured on the development laptop (12 logical CPUs, Windows 11)
 
@@ -64,8 +64,14 @@ source .venv/Scripts/activate        # Windows (Git Bash); Linux/macOS: source .
 python -m pip install -r requirements.txt
 
 python -m resmon probe --count 3     # sanity check: prints readings, touches nothing
+python -m resmon init                # optional: guided config.toml (or --non-interactive for defaults)
 python -m resmon run                 # collect + serve the dashboard
 ```
+
+`resmon init` is optional: without a `config.toml` the built-in defaults apply. It asks for the host, port,
+sampling interval, retention, thresholds and database path, checks one reading, and writes a validated file. It never
+asks for a password or token; it prints which environment variables to set for login and alerts. An existing file is
+kept unless you pass `--force`, which saves a timestamped backup first.
 
 Open **http://127.0.0.1:8000** for the overview page, then **Launch Dashboard** (`/dashboard`). The hand-written
 documentation is at `/docs`; Swagger UI is at `/api/docs`. Stop with Ctrl+C (the run and any open episode are
@@ -234,6 +240,9 @@ The dashboard has the same downloads under "Window statistics" for the selected 
 | `resmon run [--interval-ms MS] [--port P]` | Collect and serve the dashboard (default mode) |
 | `resmon collect [--count N]` | Collect and store only (no HTTP) |
 | `resmon serve` | Serve the dashboard from an existing database (no collector) |
+| `resmon init [--config PATH] [--force] [--non-interactive]` | Create `config.toml` with guided prompts |
+| `resmon watch [--refresh-ms MS] [--count N \| --once] [--no-color]` | Live readings in the terminal (read-only) |
+| `resmon report --last 24h [--out PATH] [--deliver webhook\|email]` | Standalone HTML report (read-only) |
 | `resmon calibrate [--window 30m] [--write PATH]` | Suggest thresholds from recorded normal use |
 | `resmon db init / stats / check / prune [--dry-run] [--vacuum]` | Inspect and maintain the database |
 | `resmon db export --last 1h [--format csv\|json] [--layout long\|wide] [--dataset samples\|events]` | Export a bounded range |

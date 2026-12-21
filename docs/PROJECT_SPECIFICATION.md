@@ -106,7 +106,8 @@ optional Prometheus `GET /metrics` endpoint (`[metrics] enabled`, `RESMON_METRIC
 **Phase 5 is implemented:** live per-volume storage and per-adapter network tables (OE-04), in memory only.
 **Phase 6 is implemented:** a linear disk-space trend (`GET /api/v1/forecast`) and standalone HTML reports
 (`GET /api/v1/report`, `resmon report`), both read-only (§6.7). **Phase 7 is implemented:** `resmon watch`, a
-read-only terminal view of the local database (§6.8). These
+read-only terminal view of the local database (§6.8). **Phase 8 is implemented:** `resmon init`, a guided
+config file wizard (§6.9). These
 are additive and stay off unless configured, so the **v1.0.0** scope and defaults above still describe local use.
 The later phases (
 `resmon init`, container-aware metrics, multi-host) are **not implemented yet**. When a later v2 phase lands,
@@ -416,6 +417,15 @@ network sent/received (binary units, `n/a` when missing) and open anomaly episod
 3 × its interval is marked `STALE` (the dashboard's rule). Escape codes are written only to a VT-capable terminal;
 colour also respects `--no-color` and `NO_COLOR`. A missing, empty, locked or damaged database exits with code 2;
 a failed open or read is retried once after 0.5 s. No HTTP server or network request is involved.
+
+### 6.9 v2 Phase 8 setup wizard
+
+No config key. `resmon init` writes `config.toml` (or `--config PATH`) with `api.host`, `api.port`,
+`collector.interval_ms`, `storage.retention_days.samples`, the six static thresholds and `storage.path`. Defaults and
+limits are taken from `Config` and `validate`, never copied. Secrets are never asked for. One probe reading with the
+chosen settings is shown before writing; its failure is informational. The output is checked by `load_config` (no
+warnings, every chosen value round-trips) and replaces the target atomically; `--force` keeps a timestamped backup.
+`--non-interactive` uses the defaults. Exit `2` when nothing was written.
 
 ## 7. Units, timestamps, and data conventions
 

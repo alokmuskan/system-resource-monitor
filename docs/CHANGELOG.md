@@ -10,6 +10,26 @@ labelled explicitly, because a version number that implies working software when
 
 ## [Unreleased]
 
+### Added — v2 Phase 8: `resmon init` setup wizard
+
+- **Command:** `resmon init [--config PATH] [--force] [--non-interactive]` asks for the bind host and port, sampling
+  interval, sample retention, CPU/memory/disk/network static thresholds (rates in MiB/s) and the database path.
+  Defaults come from `Config()`; each answer is checked by the real `validate` and asked again when invalid. A
+  non-loopback host prints an auth warning. No password, token or webhook URL is asked for.
+- **Probe:** one reading with the chosen settings shows CPU, memory, disk space, and any unavailable metric group; a
+  failure is reported and the config is still written.
+- **Safe writing:** only the chosen keys are written, checked by `load_config` from a temporary file, then moved into
+  place atomically. An existing file is refused unless `--force`, which keeps `config.toml.bak-YYYYMMDD-HHMMSS`.
+  Exit `2` when nothing was written. The next steps name `python -m resmon run`, `resmon calibrate`, and the auth
+  and alert environment variables.
+- **Docs:** README quickstart and command table (also adds the missing `report` and `watch` rows), DEPLOYMENT §3.1,
+  PROJECT §6.9, docs page, ROADMAP, D-042.
+- **Tests:** `tests/test_init_wizard.py` adds 17 tests with scripted input, a fake probe source and a fake clock:
+  defaults round-trip with types, global `--config`, re-asking invalid port/interval/retention/threshold answers,
+  escaped paths, input ending early, refusal and `--force` backups, no partial file on a failed check, unwritable
+  targets, probe availability problems and probe failure, loopback detection. Full suite: 280 passed;
+  `ruff check .` clean.
+
 ### Added — v2 Phase 7: `resmon watch` terminal view
 
 - **Command:** `resmon watch [--refresh-ms 2000] [--count N | --once] [--no-color]` prints the newest stored sample

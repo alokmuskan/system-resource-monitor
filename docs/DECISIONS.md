@@ -987,6 +987,29 @@ frame each refresh instead of updating cells, which is fine at the 500 ms floor.
 
 ---
 
+## D-042 — `resmon init`: defaults and limits from the real config, minimal output file
+
+**Date.** 2026-12-22 · **Status.** Accepted
+
+**Context.** v2 Phase 8 adds a setup wizard. A wizard with its own copy of the defaults and ranges would drift from
+`config.py`; a wizard that writes every key would hide what the user actually chose.
+
+**Decision.** Each question names a dotted config key. Its default is read from `Config()`, and an answer is accepted
+only if `validate` accepts a config with that value set, so error messages are the loader's own. The output lists only
+the chosen keys; everything else keeps its built-in default, and `config.example.toml` stays the full reference. The
+file is checked by `load_config` from a temporary file in the target directory (no warnings, values round-trip) and
+then moved into place with `os.replace`. `--force` copies the old file to a timestamped backup first. Secrets are never
+asked for, because the config file must never hold them (D-034 and the Phase 2 rules). The probe is informational:
+a machine where one metric is unsupported still gets a config.
+
+**Consequences.** (+) A new default or limit in `config.py` reaches the wizard automatically. (+) No partial or invalid
+file can be left behind. (−) Settings beyond the eleven questions still need manual editing. (−) Input via `input()`
+is line-based; there is no arrow-key menu, which keeps it dependency-free and testable.
+
+**Related.** `ROADMAP_V2.md` Phase 8, `PROJECT_SPECIFICATION.md` §6.9, `DEPLOYMENT.md` §3.1.
+
+---
+
 ## Open decisions (none remaining)
 
 All six items raised during the documentation phase are now closed. `PROJECT_SPECIFICATION.md` §13 keeps the

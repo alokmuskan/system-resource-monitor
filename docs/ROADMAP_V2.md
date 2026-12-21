@@ -9,7 +9,7 @@
 | Target release | 2.0.0 |
 | Depends on | `PROJECT_SPECIFICATION.md`, `TECH_STACK.md`, `API_SPECIFICATION.md`, `DATABASE_DESIGN.md`, `DASHBOARD_SPECIFICATION.md` |
 
-**Planning document.** Phases 1 to 7 are implemented (2026-12-22). The remaining phases are planned. For
+**Planning document.** Phases 1 to 8 are implemented (2026-12-22). The remaining phases are planned. For
 current behavior, `PROJECT_SPECIFICATION.md` and `CHANGELOG.md` are the source of truth. This document defines the v2 scope
 changes, phase order, and acceptance conditions. When a phase is implemented, update the specification set and
 `CHANGELOG.md` with the exact behavior that landed.
@@ -46,7 +46,7 @@ is complete. v1.0.0 keeps its original scope.
 | 5 | Per-volume storage and per-adapter network views | P2 | Medium | **Done** (2026-12-22) | `Add per-volume and per-adapter network views` |
 | 6 | Capacity forecast and standalone HTML reports | P2 | Medium | **Done** (2026-12-22) | `Add capacity forecast and HTML reports` |
 | 7 | `resmon watch` terminal view | P3 | Low | **Done** (2026-12-22) | `Add resmon watch terminal view` |
-| 8 | `resmon init` setup wizard | P3 | Low | Planned | `Add resmon init setup wizard` |
+| 8 | `resmon init` setup wizard | P3 | Low | **Done** (2026-12-22) | `Add resmon init setup wizard` |
 | 9 | Container-aware metrics from Linux cgroups | Stretch | Medium–high | Planned | `Add container-aware metrics from Linux cgroups` |
 | 10 | Multi-host agent mode and host selector | Stretch | High | Planned | `Add multi-host agents and host selector` |
 
@@ -600,13 +600,22 @@ resmon init [--config PATH] [--force] [--non-interactive]
 
 ### 10.2 Acceptance checklist
 
-- [ ] Generated config loads through `load_config` with the selected values and no warnings.
-- [ ] Existing file is refused; `--force` writes a backup and replaces safely.
-- [ ] Invalid port, interval, retention, and threshold inputs re-ask or fail with code 2; no partial file remains.
-- [ ] `--non-interactive` works without stdin and matches defaults.
-- [ ] Probe failure is shown clearly and still allows config creation.
-- [ ] Tests inject input/output streams and a fake probe/clock; no real sleep and no dependence on host load.
-- [ ] README quickstart offers `resmon init` as the optional guided path.
+- [x] Generated config loads through `load_config` with the selected values and no warnings.
+- [x] Existing file is refused; `--force` writes a backup and replaces safely.
+- [x] Invalid port, interval, retention, and threshold inputs re-ask or fail with code 2; no partial file remains.
+- [x] `--non-interactive` works without stdin and matches defaults.
+- [x] Probe failure is shown clearly and still allows config creation.
+- [x] Tests inject input/output streams and a fake probe/clock; no real sleep and no dependence on host load.
+- [x] README quickstart offers `resmon init` as the optional guided path.
+
+**Implementation note (2026-12-22).** `resmon/init_wizard.py` asks each question from a table of config keys, reads
+the default from `Config()`, and validates each answer by setting it on a candidate config and running the real
+`validate`, so the wizard holds no copy of a limit. Rates are asked in MiB/s and stored in bytes/s. `init` is handled
+in `cli.main` before any config is loaded, because the target may be missing or may be the file being replaced; it
+honours both `resmon init --config PATH` and the global `--config`. The written file lists only the chosen keys
+(float settings keep a decimal point) and is checked from a temporary file before `os.replace`. Exit `2` covers an
+existing target without `--force`, input that ends early, and a write or validation failure. The probe also runs with
+`--non-interactive`, so that mode takes one sampling interval. See `PROJECT_SPECIFICATION.md` §6.9 and D-042.
 
 **Commit message after completion:** `Add resmon init setup wizard`
 

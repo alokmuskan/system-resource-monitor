@@ -547,6 +547,23 @@ def cmd_report(args: argparse.Namespace, config: Config, *, write_err: Callable[
     return 0
 
 
+def cmd_init(args: argparse.Namespace, *, write: Callable[[str], None],
+             write_err: Callable[[str], None], clock: object | None = None,
+             source: object | None = None, ask: Callable[[str], str] | None = None) -> int:
+    """v2 Phase 8: guided ``config.toml`` creation; exit 2 when nothing could be written."""
+    from resmon import init_wizard
+
+    def now() -> datetime:
+        wall_ms = getattr(clock, "wall_ms", None)
+        return datetime.fromtimestamp(wall_ms() / 1000) if callable(wall_ms) else datetime.now()
+
+    return init_wizard.run(
+        target=args.init_config or args.config, force=args.force,
+        interactive=not args.non_interactive, ask=ask or input, say=write, err=write_err,
+        now=now, source=source, clock=clock,
+    )
+
+
 def cmd_watch(args: argparse.Namespace, config: Config, *, write_err: Callable[[str], None],
               clock: object | None = None, sleep: Callable[[float], None] | None = None) -> int:
     """v2 Phase 7: live terminal view of the local database (read-only, no HTTP)."""
@@ -694,6 +711,14 @@ def build_parser() -> argparse.ArgumentParser:
     rep.add_argument("--deliver", choices=["webhook", "email"],
                      help="also send through a configured alert channel")
 
+    init = sub.add_parser("init", help="create config.toml with guided prompts")
+    init.add_argument("--config", dest="init_config", metavar="PATH", default=None,
+                      help="file to write (default: the global --config, else ./config.toml)")
+    init.add_argument("--force", action="store_true",
+                      help="replace an existing file (a timestamped backup is kept)")
+    init.add_argument("--non-interactive", action="store_true",
+                      help="use every default without prompting")
+
     watch_p = sub.add_parser("watch", help="live readings in the terminal (read-only, no server)")
     watch_p.add_argument("--refresh-ms", type=int, default=2000, metavar="MS",
                          help="time between frames (default 2000, minimum 500)")
@@ -734,6 +759,7 @@ def main(
     stdout: Callable[[str], None] | None = None,
     stderr: Callable[[str], None] | None = None,
     sleep: Callable[[float], None] | None = None,
+    ask: Callable[[str], str] | None = None,
 ) -> int:
     """Entry point. The keyword-only injections exist so tests run the real code path offline."""
     write: Callable[[str], None] = stdout or (lambda text="": print(text, file=sys.stdout))
@@ -741,6 +767,11 @@ def main(
         lambda text="": print(text, file=sys.stderr, flush=True))
 
     args = build_parser().parse_args(list(argv) if argv is not None else None)
+
+    if args.command == "init":
+        # Before loading any config: the target may not exist yet, or may be the file being replaced.
+        return cmd_init(args, write=write, write_err=write_err, clock=clock, source=source,
+                        ask=ask)
 
     overrides: dict[str, object] = {
         "collector.interval_ms": getattr(args, "interval_ms", None),
