@@ -3,52 +3,79 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>System Resource Monitor</title>
+  <meta name="color-scheme" content="light dark">
+  <title>Dashboard — resmon</title>
+  <meta name="description" content="Live dashboard for resmon: CPU, memory, disk, network and kernel activity with anomaly episodes.">
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+  <script>try { document.documentElement.dataset.theme = localStorage.getItem("resmon.theme") || "auto"; } catch (e) {}</script>
+  <link rel="stylesheet" href="/static/site.css">
   <link rel="stylesheet" href="/static/styles.css">
 </head>
-<body>
-  <header class="header">
-    <div class="title-block">
-      <h1>System Resource Monitor</h1>
-      <p id="host-line" class="muted">loading host facts…</p>
-    </div>
-    <div class="controls">
-      <div class="segmented" role="group" aria-label="Time window" id="window-group">
-        <button type="button" data-window="5m" class="active" aria-pressed="true">5m</button>
-        <button type="button" data-window="15m" aria-pressed="false">15m</button>
-        <button type="button" data-window="1h" aria-pressed="false">1h</button>
-        <button type="button" data-window="6h" aria-pressed="false">6h</button>
-        <button type="button" data-window="24h" aria-pressed="false">24h</button>
-      </div>
-      <label class="refresh">refresh
-        <select id="refresh-select" aria-label="Refresh interval">
-          <option value="1000">1 s</option>
-          <option value="2000">2 s</option>
-          <option value="5000">5 s</option>
-        </select>
-      </label>
-      <span id="live" class="live" role="status"><span class="dot"></span><span class="text">connecting…</span></span>
-      <div class="tools" role="group" aria-label="Display options">
-        <button type="button" id="theme-btn" class="tool" title="Theme: follows the system">◐ Auto</button>
-        <button type="button" id="notify-btn" class="tool" aria-pressed="false"
-                title="Desktop notification when an anomaly opens (browser only, nothing leaves this machine)">🔔 Alerts off</button>
-        <button type="button" id="print-btn" class="tool" title="Print or save this window as a PDF report">⎙ Report</button>
-      </div>
+<body class="dashboard-page">
+  <header class="site-header">
+    <div class="site-header-inner">
+      <a class="brand" href="/" aria-label="resmon home">
+        <img src="/static/logo-mark.svg" width="28" height="28" alt="">
+        <span class="brand-name">resmon</span>
+        <span class="brand-sub">System Resource Monitor</span>
+      </a>
+      <nav class="site-nav" aria-label="Primary">
+        <a href="/">Overview</a>
+        <a href="/dashboard" class="active" aria-current="page">Dashboard</a>
+        <a href="/docs">Documentation</a>
+        <a href="/docs#api">API reference</a>
+      </nav>
     </div>
   </header>
+
+  <div class="dash-head">
+    <div class="dash-head-inner">
+      <div class="title-block">
+        <p class="dash-kicker">Live telemetry</p>
+        <h1>System Resource Monitor</h1>
+        <p id="host-line" class="host-line muted">loading host facts…</p>
+      </div>
+      <div class="controls">
+        <div class="segmented" role="group" aria-label="Time window" id="window-group">
+          <button type="button" data-window="5m" class="active" aria-pressed="true">5m</button>
+          <button type="button" data-window="15m" aria-pressed="false">15m</button>
+          <button type="button" data-window="1h" aria-pressed="false">1h</button>
+          <button type="button" data-window="6h" aria-pressed="false">6h</button>
+          <button type="button" data-window="24h" aria-pressed="false">24h</button>
+        </div>
+        <label class="refresh">Refresh
+          <select id="refresh-select" aria-label="Refresh interval">
+            <option value="1000">1 s</option>
+            <option value="2000">2 s</option>
+            <option value="5000">5 s</option>
+          </select>
+        </label>
+        <span id="live" class="live" role="status"><span class="dot"></span><span class="text">connecting…</span></span>
+        <div class="tools" role="group" aria-label="Display options">
+          <button type="button" id="theme-btn" class="tool" title="Theme: follows the system">◐ Auto</button>
+          <button type="button" id="notify-btn" class="tool" aria-pressed="false"
+                  title="Desktop notification when an anomaly opens (browser only, nothing leaves this machine)">Alerts off</button>
+          <button type="button" id="print-btn" class="tool" title="Print or save this window as a PDF report">⎙ Report</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="dash-notices">
+    <p class="note dashboard-note">Readings come from the machine that runs resmon, not automatically from your computer. <a href="/#run-locally">Run it locally →</a></p>
+    <div id="banner" class="banner" hidden role="alert">
+      <span id="banner-text"></span>
+      <button type="button" id="banner-dismiss" aria-label="Dismiss this alert">×</button>
+    </div>
+    <p id="retention-note" class="note" hidden></p>
+  </div>
 
   <div class="print-header" aria-hidden="true">
     <strong>System Resource Monitor — report</strong>
     <span id="print-meta"></span>
   </div>
 
-  <div id="banner" class="banner" hidden role="alert">
-    <span id="banner-text"></span>
-    <button type="button" id="banner-dismiss" aria-label="Dismiss this alert">×</button>
-  </div>
-  <p id="retention-note" class="note" hidden></p>
-
-  <main>
+  <main class="dash-main">
     <section class="kpis" aria-label="Current values">
       <article class="tile" id="tile-cpu">
         <h2>CPU</h2>
@@ -69,7 +96,7 @@
         <div class="sub muted" data-field="sub">—</div>
       </article>
       <article class="tile" id="tile-net">
-        <h2>Network (current)</h2>
+        <h2>Network · current</h2>
         <div class="value net" data-field="value">—</div>
         <div class="sub muted" data-field="sub" title="Every adapter the OS reports, including VPN and virtual adapters. Windows does not count loopback (localhost) traffic.">all interfaces, as reported by the OS</div>
         <div class="sub muted" data-field="disk">disk I/O —</div>
@@ -78,32 +105,32 @@
 
     <section class="charts" aria-label="History charts">
       <figure class="panel" aria-labelledby="cpu-title">
-        <figcaption><h2 id="cpu-title">CPU utilization (%)</h2><span class="latest" id="cpu-latest"></span></figcaption>
+        <figcaption><h2 id="cpu-title"><span class="fig-index">01</span>CPU utilization (%)</h2><span class="latest" id="cpu-latest"></span></figcaption>
         <div class="chart-box"><canvas id="chart-cpu" aria-label="CPU utilization over the selected window"></canvas><div class="placeholder" hidden></div></div>
         <p class="caption muted">Shaded bands mark anomaly episodes: <span class="swatch warn"></span> warning <span class="swatch crit"></span> critical.</p>
       </figure>
       <figure class="panel" aria-labelledby="mem-title">
-        <figcaption><h2 id="mem-title">Memory used (%)</h2><span class="latest" id="mem-latest"></span></figcaption>
+        <figcaption><h2 id="mem-title"><span class="fig-index">02</span>Memory used (%)</h2><span class="latest" id="mem-latest"></span></figcaption>
         <div class="chart-box"><canvas id="chart-mem" aria-label="Memory used over the selected window"></canvas><div class="placeholder" hidden></div></div>
       </figure>
       <figure class="panel" aria-labelledby="disk-title">
-        <figcaption><h2 id="disk-title">Disk throughput (MiB/s)</h2><span class="latest" id="disk-latest"></span></figcaption>
+        <figcaption><h2 id="disk-title"><span class="fig-index">03</span>Disk throughput (MiB/s)</h2><span class="latest" id="disk-latest"></span></figcaption>
         <div class="chart-box"><canvas id="chart-disk" aria-label="Disk read and write throughput"></canvas><div class="placeholder" hidden></div></div>
         <p class="caption muted">Read solid, write dashed. All block devices combined.</p>
       </figure>
       <figure class="panel" aria-labelledby="net-title">
-        <figcaption><h2 id="net-title">Network throughput (MiB/s)</h2><span class="latest" id="net-latest"></span></figcaption>
+        <figcaption><h2 id="net-title"><span class="fig-index">04</span>Network throughput (MiB/s)</h2><span class="latest" id="net-latest"></span></figcaption>
         <div class="chart-box"><canvas id="chart-net" aria-label="Network receive and send throughput"></canvas><div class="placeholder" hidden></div></div>
         <p class="caption muted">Received solid, sent dashed. All adapters the OS reports, including VPN/virtual ones; Windows does not count loopback (localhost) traffic.</p>
       </figure>
       <figure class="panel" aria-labelledby="kernel-title">
-        <figcaption><h2 id="kernel-title">Kernel activity (events/s)</h2><span class="latest" id="kernel-latest"></span></figcaption>
+        <figcaption><h2 id="kernel-title"><span class="fig-index">05</span>Kernel activity (events/s)</h2><span class="latest" id="kernel-latest"></span></figcaption>
         <div class="chart-box"><canvas id="chart-kernel" aria-label="Context switches, interrupts and system calls per second"></canvas><div class="placeholder" hidden></div></div>
         <p class="caption muted">How often the scheduler switches threads, devices interrupt the CPU, and programs call into the kernel.
           Values the OS does not report (soft interrupts on Windows, system calls on Linux) are left out, not drawn as 0.</p>
       </figure>
       <figure class="panel" aria-labelledby="cores-title">
-        <figcaption><h2 id="cores-title">Per-core CPU (%)</h2><span class="latest" id="cores-latest"></span></figcaption>
+        <figcaption><h2 id="cores-title"><span class="fig-index">06</span>Per-core CPU (%)</h2><span class="latest" id="cores-latest"></span></figcaption>
         <div class="heatmap-box" id="heatmap-box">
           <canvas id="heatmap" aria-label="Utilization of each logical CPU over the selected window"></canvas>
           <div id="heatmap-tip" class="heatmap-tip" hidden></div>
@@ -117,7 +144,7 @@
 
     <section class="panel processes" aria-labelledby="proc-title">
       <div class="events-head">
-        <h2 id="proc-title">Top processes</h2>
+        <h2 id="proc-title"><span class="fig-index">07</span>Top processes</h2>
         <span id="proc-meta" class="muted"></span>
       </div>
       <p id="proc-disabled" class="muted" hidden>Process monitoring is off. Start with
@@ -137,32 +164,36 @@
 
     <section class="panel events" aria-labelledby="events-title">
       <div class="events-head">
-        <h2 id="events-title">Anomaly events (this window)</h2>
+        <h2 id="events-title"><span class="fig-index">08</span>Anomaly events (this window)</h2>
         <span id="events-count" class="muted"></span>
       </div>
-      <div id="events-empty" class="muted" hidden></div>
-      <table id="events-table" hidden>
-        <thead><tr><th>Started</th><th>Metric</th><th>Severity</th><th>Rule</th><th>Duration</th><th>Peak</th><th>Threshold</th></tr></thead>
-        <tbody></tbody>
-      </table>
+      <div id="events-empty" class="muted empty-state" hidden></div>
+      <div class="table-scroll">
+        <table id="events-table" hidden>
+          <thead><tr><th>Started</th><th>Metric</th><th>Severity</th><th>Rule</th><th>Duration</th><th>Peak</th><th>Threshold</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
       <div id="event-detail" class="detail" hidden></div>
     </section>
 
     <section class="panel summary" aria-labelledby="summary-title">
       <div class="events-head">
-        <h2 id="summary-title">Window statistics</h2>
+        <h2 id="summary-title"><span class="fig-index">09</span>Window statistics</h2>
         <div class="downloads" aria-label="Download this window">
-          <span class="muted">Download this window:</span>
+          <span class="muted">Download:</span>
           <a id="dl-samples" href="#" download>samples CSV</a>
           <a id="dl-wide" href="#" download>samples CSV (wide)</a>
           <a id="dl-events" href="#" download>events CSV</a>
           <a id="dl-json" href="#" download>JSON</a>
         </div>
       </div>
-      <table id="summary-table">
-        <thead><tr><th>Metric</th><th>Min</th><th>Avg</th><th>p95</th><th>Max</th><th>Samples</th></tr></thead>
-        <tbody></tbody>
-      </table>
+      <div class="table-scroll">
+        <table id="summary-table">
+          <thead><tr><th>Metric</th><th>Min</th><th>Avg</th><th>p95</th><th>Max</th><th>Samples</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
     </section>
   </main>
 

@@ -70,7 +70,7 @@ class ApiConfig:
     port: int = 8000  # P-03
     ui_refresh_ms: int = 5000  # P-04
     max_points: int = 1200  # P-10
-    docs_enabled: bool = True  # /docs and /openapi.json
+    docs_enabled: bool = True  # /api/docs (Swagger UI) and /openapi.json
     expose_processes: bool = False  # OE-01, off by default (SYSTEM_ARCHITECTURE.md §9)
 
 

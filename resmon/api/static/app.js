@@ -14,12 +14,12 @@
   const MIB = 1024 * 1024;
 
   const COLORS = {
-    cpu: "#2563eb", mem: "#7c3aed",
-    diskRead: "#059669", diskWrite: "#d97706",
-    netRecv: "#0891b2", netSent: "#c026d3",
-    bandWarn: "rgba(217, 119, 6, 0.16)", bandCrit: "rgba(220, 38, 38, 0.18)",
-    // Kernel chart: validated 3-colour set (CVD dE 13.8 light and dark) + distinct dash patterns.
-    ctx: "#0d9488", intr: "#ea580c", sys: "#2563eb",
+    cpu: "#e05a38", mem: "#2f9a90",
+    diskRead: "#3c9a62", diskWrite: "#cf9321",
+    netRecv: "#4488cc", netSent: "#bd6698",
+    bandWarn: "rgba(176, 108, 24, 0.16)", bandCrit: "rgba(190, 55, 38, 0.16)",
+    // Kernel chart: three distinct hues + dash patterns, readable on light and dark surfaces.
+    ctx: "#2f9a90", intr: "#e05a38", sys: "#4488cc",
   };
   const METRIC_LABEL = {
     cpu: "CPU", memory: "MEMORY", disk_read: "DISK READ", disk_write: "DISK WRITE",
@@ -144,9 +144,10 @@
       if (!lines.length) return;
       const { ctx, chartArea: area, scales: { y } } = chart;
       ctx.save();
-      ctx.font = "11px Segoe UI, system-ui, sans-serif";
+      ctx.font = "11px 'Cascadia Code', Consolas, monospace";
       ctx.textAlign = "right";
       let offAxis = 0;
+      const placed = [];
       for (const line of lines) {
         if (line.value > y.max) {
           ctx.fillStyle = inkColor();
@@ -165,14 +166,19 @@
         ctx.stroke();
         ctx.setLineDash([]);
         ctx.globalAlpha = 1;
-        // Label on a surface-coloured backing so it stays readable over the data line.
+        // Labels on a surface-coloured backing so they stay readable over the data line.
+        // Stack labels upward when two limits sit close together (for example read + write).
+        let labelY = py - 4;
+        while (placed.some((prev) => Math.abs(prev - labelY) < 13)) labelY -= 13;
+        if (labelY - 11 < area.top) labelY = area.top + 12;
+        placed.push(labelY);
         const width = ctx.measureText(line.label).width;
         ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--surface-1").trim();
         ctx.globalAlpha = 0.85;
-        ctx.fillRect(area.right - width - 8, py - 15, width + 6, 13);
+        ctx.fillRect(area.right - width - 8, labelY - 11, width + 6, 13);
         ctx.globalAlpha = 1;
         ctx.fillStyle = inkColor();
-        ctx.fillText(line.label, area.right - 4, py - 4);
+        ctx.fillText(line.label, area.right - 4, labelY);
       }
       ctx.restore();
     },
@@ -538,7 +544,7 @@
       }
     }
     ctx.fillStyle = inkColor();
-    ctx.font = "11px Segoe UI, system-ui, sans-serif";
+    ctx.font = "11px 'Cascadia Code', Consolas, monospace";
     ctx.textBaseline = "middle";
     ctx.textAlign = "right";
     const labelEvery = Math.ceil(12 / cellH);
@@ -600,12 +606,12 @@
     const btn = $("#notify-btn");
     if (!("Notification" in window)) {
       btn.disabled = true;
-      btn.textContent = "🔔 n/a";
+      btn.textContent = "Alerts n/a";
       btn.title = "This browser does not support desktop notifications";
       return;
     }
     const on = state.notify && Notification.permission === "granted";
-    btn.textContent = on ? "🔔 Alerts on" : "🔕 Alerts off";
+    btn.textContent = on ? "Alerts on" : "Alerts off";
     btn.setAttribute("aria-pressed", String(on));
   }
 
@@ -641,7 +647,7 @@
     const e = open[0];
     const more = open.length > 1 ? ` · and ${open.length - 1} more` : "";
     $("#banner-text").textContent =
-      `⚠ ACTIVE: ${METRIC_LABEL[e.metric]} ${e.severity} · peak ${fmtMetricValue(e.metric, e.peak_value)}` +
+      `ACTIVE: ${METRIC_LABEL[e.metric]} ${e.severity} · peak ${fmtMetricValue(e.metric, e.peak_value)}` +
       ` · started ${fmtClock(e.started_at_ms)} · ${ruleLabel(e)} ${fmtMetricValue(e.metric, e.threshold_value)}${more}`;
     banner.className = `banner ${e.severity === "critical" ? "critical" : ""}`;
     banner.dataset.eventId = e.id;

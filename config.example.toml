@@ -27,7 +27,7 @@ host = "127.0.0.1"            # P-03
 port = 8000                   # P-03
 ui_refresh_ms = 5000          # P-04; effective poll rate = max(this, interval_ms)
 max_points = 1200             # P-10
-docs_enabled = true           # /docs and /openapi.json
+docs_enabled = true           # /api/docs (Swagger UI) and /openapi.json; the static /docs page always stays on
 expose_processes = false      # OE-01: top processes + event attribution (or run with --processes). Names and PIDs only, never command lines
 
 [anomaly]
