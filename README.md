@@ -55,7 +55,9 @@ python -m resmon probe --count 3     # sanity check: prints readings, touches no
 python -m resmon run                 # collect + serve the dashboard
 ```
 
-Open **http://127.0.0.1:8000**. Stop with Ctrl+C (the run and any open episode are closed cleanly).
+Open **http://127.0.0.1:8000** for the overview page, then **Launch Dashboard** (`/dashboard`). The hand-written
+documentation is at `/docs`; Swagger UI is at `/api/docs`. Stop with Ctrl+C (the run and any open episode are
+closed cleanly).
 
 **Live demo:** follow [`docs/DEMO.md`](docs/DEMO.md) — 14 steps, about 5 minutes, written so anyone can run it.
 
@@ -140,7 +142,7 @@ resmon/
                processes.py (top processes, OE-01)
   anomaly/     rules.py (threshold / z-score arithmetic), detector.py (episode state machine)
   storage/     db.py (connections, schema, migration), repository.py (every SQL statement)
-  api/         app.py, routes.py, schemas.py, static/ (dashboard + vendored Chart.js)
+  api/         app.py, routes.py, schemas.py, static/ (overview, dashboard, docs, logo + vendored Chart.js)
   cli.py, config.py, logging_setup.py, export.py (CSV/JSON, OE-02), calibrate.py (threshold suggestions)
 scripts/generate_load.py   controlled CPU / memory / disk / network load for demos and calibration
 scripts/measure.py         records every performance requirement as a measured number (Phase 7 evidence)

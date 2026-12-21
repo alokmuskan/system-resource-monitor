@@ -99,7 +99,7 @@ def create_app(
         title="resmon - Real-Time System Resource Monitoring",
         version=__version__,
         description="Read-only API of the resmon system resource monitor (contract v1).",
-        docs_url="/docs" if docs else None,
+        docs_url="/api/docs" if docs else None,
         redoc_url=None,
         openapi_url="/openapi.json" if docs else None,
     )
@@ -148,7 +148,15 @@ def create_app(
         app.mount("/static", StaticFiles(directory=str(assets)), name="static")
 
         @app.get("/", include_in_schema=False)
-        def index() -> FileResponse:
+        def landing() -> FileResponse:
+            return FileResponse(assets / "landing.html", media_type="text/html")
+
+        @app.get("/dashboard", include_in_schema=False)
+        def dashboard() -> FileResponse:
             return FileResponse(assets / "index.html", media_type="text/html")
+
+        @app.get("/docs", include_in_schema=False)
+        def documentation() -> FileResponse:
+            return FileResponse(assets / "docs.html", media_type="text/html")
 
     return app

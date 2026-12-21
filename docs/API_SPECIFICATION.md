@@ -35,7 +35,7 @@ process and no public/remote API**; the contract below is served by the same pro
 | CORS | Not enabled: the dashboard is same-origin. A cross-origin client is not supported in v1 |
 | Compression | Starlette's `GZipMiddleware` (not Uvicorn itself, which has none) may compress responses > 500 B; clients must not assume it |
 | Rate limiting | None; the expected load is one or two local tabs polling at ≤ 1 Hz |
-| Interactive docs | `/openapi.json` is generated locally; `/docs` renders Swagger UI, whose JS/CSS assets are fetched **from a CDN by FastAPI's default template**. `/docs` is therefore a development aid, never part of the dashboard: the dashboard does not link to it, and NFR-10's offline claim applies to the dashboard (T-E2E-01). For a strictly offline session use `/openapi.json` or set `api.docs_enabled = false` |
+| Interactive docs | `/openapi.json` is generated locally; `/api/docs` renders Swagger UI, whose JS/CSS assets are fetched **from a CDN by FastAPI's default template**. It is separate from the hand-written `/docs` page. The dashboard does not load it automatically, and NFR-10's offline claim applies to the dashboard, overview and documentation pages (T-E2E-01). For a strictly offline session use `/openapi.json` or set `api.docs_enabled = false` (the static `/docs` page remains) |
 
 **Contract enforcement.** The Pydantic models in `resmon/api/schemas.py` are the machine-readable twin of this
 document. `GET /openapi.json` must describe every endpoint below; a mismatch is a documentation defect found
@@ -473,10 +473,13 @@ Per-logical-core CPU over a range for the heatmap: `from`/`to` as in §4.4 (defa
 
 | Path | Serves | Caching |
 |---|---|---|
-| `/` | `index.html` | `Cache-Control: no-cache` (so a redeploy is picked up) |
-| `/static/app.js`, `/static/styles.css` | UI code | `no-cache` (small files, must not go stale during development) |
+| `/` | `landing.html` (overview page) | `Cache-Control: no-cache` (so a redeploy is picked up) |
+| `/dashboard` | `index.html` (live dashboard) | `Cache-Control: no-cache` |
+| `/docs` | `docs.html` (hand-written documentation page) | `Cache-Control: no-cache` |
+| `/static/app.js`, `/static/styles.css` | Dashboard code | `no-cache` (small files, must not go stale during development) |
+| `/static/site.css`, `/static/site.js`, `/static/logo*.svg`, `/static/favicon.svg` | Overview and documentation assets | `no-cache` |
 | `/static/vendor/chart.umd.min.js` | Pinned Chart.js 4 | `Cache-Control: public, max-age=86400` |
-| `/docs`, `/openapi.json` | Interactive/contract docs | `no-cache` |
+| `/api/docs`, `/openapi.json` | Swagger UI / contract docs (when `api.docs_enabled`) | `no-cache` |
 
 Unknown paths → the `Error` envelope with `404 not_found`, not an HTML error page, for `/api/*`; a plain 404
 is acceptable for non-API paths.

@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="auto">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>resmon — System Resource Monitor</title>
+  <meta name="description" content="resmon is a local-first system resource monitor. See CPU, memory, disk, network and kernel activity, store every sample in SQLite, and catch abnormal load as it happens.">
+  <meta property="og:title" content="resmon — System Resource Monitor">
+  <meta property="og:description" content="Local-first CPU, memory, disk, network and kernel telemetry with explainable anomaly episodes.">
+  <meta property="og:type" content="website">
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+  <script>try { document.documentElement.dataset.theme = localStorage.getItem("resmon.theme") || "auto"; } catch (e) {}</script>
+  <script>if (location.hash === "#dashboard") location.replace("/dashboard");</script>
+  <link rel="stylesheet" href="/static/site.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="site-header-inner">
+      <a class="brand" href="/" aria-label="resmon home">
+        <img src="/static/logo-mark.svg" width="28" height="28" alt="">
+        <span class="brand-name">resmon</span>
+        <span class="brand-sub">System Resource Monitor</span>
+      </a>
+      <nav class="site-nav" aria-label="Primary">
+        <a href="/" class="active" aria-current="page">Overview</a>
+        <a href="/dashboard">Dashboard</a>
+        <a href="/docs">Documentation</a>
+        <a href="/docs#api">API reference</a>
+        <button type="button" class="theme-toggle" data-theme-toggle aria-label="Change theme">◐ Auto</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="landing-main">
+    <!-- ================================================================ hero -->
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="container hero-grid">
+        <div class="hero-copy-col">
+          <p class="eyebrow"><span class="pip" aria-hidden="true"></span>Local-first system telemetry</p>
+          <h1 id="hero-title">See what your machine is doing. <em>Understand every spike.</em></h1>
+          <p class="hero-copy">
+            resmon reads CPU, memory, disk, network and kernel activity straight from your operating system's
+            own counters. It stores every sample locally in SQLite, draws live and historical charts in your
+            browser, and records abnormal load as clear, explainable episodes.
+          </p>
+          <div class="hero-actions">
+            <a class="btn primary lg" href="/dashboard">
+              Launch live dashboard
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+            </a>
+            <a class="btn lg" href="/docs">Read the documentation</a>
+          </div>
+          <p class="hero-note">
+            This public demo shows the server that hosts it. A website cannot read your computer's CPU or memory.
+            <a href="#run-locally">Monitor your own computer →</a>
+          </p>
+        </div>
+
+        <aside class="live-card" id="live-card" aria-label="Live readings from the server that hosts this site">
+          <div class="live-head">
+            <span class="live-pill"><span class="live-dot idle" id="live-dot" aria-hidden="true"></span><span id="live-label-text">Connecting to the collector…</span></span>
+            <span class="live-host" id="live-host">this server</span>
+          </div>
+          <p class="live-sub">Readings from the machine hosting this demo, not your computer.</p>
+          <div class="live-row">
+            <span class="k">CPU</span>
+            <div class="live-val">
+              <span class="v" id="m-cpu">—</span>
+              <span class="s" id="m-cpu-sub">waiting for data…</span>
+            </div>
+          </div>
+          <div class="live-row">
+            <span class="k">Memory</span>
+            <div class="live-val">
+              <span class="v" id="m-mem">—</span>
+              <span class="s" id="m-mem-sub">waiting for data…</span>
+            </div>
+          </div>
+          <div class="live-row">
+            <span class="k">Disk I/O</span>
+            <div class="live-val">
+              <span class="v" id="m-disk">—</span>
+              <span class="s" id="m-disk-sub">waiting for data…</span>
+            </div>
+          </div>
+          <div class="live-row">
+            <span class="k">Network</span>
+            <div class="live-val">
+              <span class="v" id="m-net">—</span>
+              <span class="s" id="m-net-sub">waiting for data…</span>
+            </div>
+          </div>
+          <div class="live-foot">
+            <span>Collector cost <strong id="live-cost">—</strong></span>
+            <span>Samples stored <strong id="live-samples">—</strong></span>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ================================================================ run locally -->
+    <section class="section" id="run-locally" aria-labelledby="run-title">
+      <div class="container">
+        <header class="section-head">
+          <div>
+            <p class="kicker"><span>01</span>Monitor your own computer</p>
+            <h2 id="run-title">Run resmon where the metrics live.</h2>
+          </div>
+          <p>
+            This demo shows the server it runs on. To watch your own machine, run resmon on it with Python 3.11+.
+            Everything stays on your computer: the database, the collector and the browser UI.
+          </p>
+        </header>
+
+        <div class="local-grid">
+          <div>
+            <div class="code-wrap">
+              <div class="code-bar">
+                <span>Terminal · Git Bash on Windows</span>
+                <button type="button" class="copy-btn">Copy</button>
+              </div>
+<pre><code><span class="c"># 1. Get the code (repository access is required)</span>
+git clone https://github.com/alokmuskan/system-resource-monitor.git
+cd system-resource-monitor
+
+<span class="c"># 2. Create a virtual environment and install dependencies</span>
+python -m venv .venv
+source .venv/Scripts/activate    <span class="c"># Linux / macOS: source .venv/bin/activate</span>
+python -m pip install -r requirements.txt
+
+<span class="c"># 3. Check the readings, then start the collector and dashboard</span>
+python -m resmon probe --count 3
+python -m resmon run</code></pre>
+            </div>
+            <p class="after-code">
+              Then open <code>http://127.0.0.1:8000/dashboard</code>. Stop with <code>Ctrl+C</code>.
+              Want a public demo like this one? Follow the <a href="/docs#deploy">deployment guide</a>.
+            </p>
+          </div>
+
+          <ul class="point-list">
+            <li class="point-item">
+              <span class="point-num">01</span>
+              <div>
+                <strong>Your data stays local</strong>
+                <p>SQLite on your disk. No cloud account, no agents and no telemetry sent to another service.</p>
+              </div>
+            </li>
+            <li class="point-item">
+              <span class="point-num">02</span>
+              <div>
+                <strong>No administrator rights</strong>
+                <p>Install in a virtual environment and read the same OS counters that system tools use.</p>
+              </div>
+            </li>
+            <li class="point-item">
+              <span class="point-num">03</span>
+              <div>
+                <strong>Works across platforms</strong>
+                <p>Windows 10/11 is the primary target. Linux is supported. macOS runs best effort, without disk I/O.</p>
+              </div>
+            </li>
+            <li class="point-item">
+              <span class="point-num">04</span>
+              <div>
+                <strong>Calibrate to your machine</strong>
+                <p>Record about 30 minutes of normal use, then <code>resmon calibrate</code> suggests limits and replays your history.</p>
+              </div>
+            </li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================ architecture -->
+    <section class="section" id="architecture" aria-labelledby="arch-title">
+      <div class="container">
+        <header class="section-head">
+          <div>
+            <p class="kicker"><span>02</span>Architecture</p>
+            <h2 id="arch-title">One local process. No cloud required.</h2>
+          </div>
+          <p>
+            Every part has one job. The collector writes, the API reads, and the browser only displays what the
+            API returns. A missing value is shown as unavailable, never as zero.
+          </p>
+        </header>
+        <ol class="pipeline">
+          <li>
+            <span class="step">01</span>
+            <h3>OS kernel</h3>
+            <p class="desc">CPU time accounting, scheduler and interrupt counters, block-device and network byte counters.</p>
+            <code>/proc · Win32/NT · sysctl</code>
+          </li>
+          <li>
+            <span class="step">02</span>
+            <h3>Collector</h3>
+            <p class="desc">psutil on a monotonic-clock cadence. Rates come from two readings, never from one.</p>
+            <code>collector/metrics.py</code>
+          </li>
+          <li>
+            <span class="step">03</span>
+            <h3>Storage</h3>
+            <p class="desc">SQLite in WAL mode: every sample, anomaly episode and collector run, with retention.</p>
+            <code>data/resmon.db</code>
+          </li>
+          <li>
+            <span class="step">04</span>
+            <h3>API</h3>
+            <p class="desc">FastAPI over read-only connections. The API can never modify history.</p>
+            <code>GET /api/v1/*</code>
+          </li>
+          <li>
+            <span class="step">05</span>
+            <h3>Telemetry</h3>
+            <p class="desc">The landing page, dashboard and documentation. Plain HTML, CSS and JS with a vendored Chart.js.</p>
+            <code>/dashboard · /docs</code>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <!-- ================================================================ features -->
+    <section class="section" id="features" aria-labelledby="features-title">
+      <div class="container">
+        <header class="section-head">
+          <div>
+            <p class="kicker"><span>03</span>What it measures</p>
+            <h2 id="features-title">Every resource that explains a slow machine.</h2>
+          </div>
+          <p>
+            Live charts, historical windows, a per-core heatmap and anomaly episodes in one dashboard. No build
+            step and no external assets.
+          </p>
+        </header>
+        <div class="spec-grid">
+          <article class="spec-item">
+            <span class="spec-num">01</span>
+            <div>
+              <h3>CPU and per-core heatmap</h3>
+              <p>Total utilization, per-logical-core load and a heatmap that shows when one busy core hides behind a low total.</p>
+            </div>
+          </article>
+          <article class="spec-item">
+            <span class="spec-num">02</span>
+            <div>
+              <h3>Memory and swap</h3>
+              <p>Used, available and total RAM with a clear percentage, plus swap usage on the same tile and history chart.</p>
+            </div>
+          </article>
+          <article class="spec-item">
+            <span class="spec-num">03</span>
+            <div>
+              <h3>Disk I/O and space</h3>
+              <p>Read and write throughput in MiB/s, plus occupancy of the monitored volume so you can spot a full disk.</p>
+            </div>
+          </article>
+          <article class="spec-item">
+            <span class="spec-num">04</span>
+            <div>
+              <h3>Network throughput</h3>
+              <p>Bytes sent and received per second across every adapter the OS reports, with a live chart and threshold line.</p>
+            </div>
+          </article>
+          <article class="spec-item">
+            <span class="spec-num">05</span>
+            <div>
+              <h3>Kernel activity</h3>
+              <p>Context switches, interrupts and system calls per second. Counters an OS does not report are left out, not drawn as zero.</p>
+            </div>
+          </article>
+          <article class="spec-item">
+            <span class="spec-num">06</span>
+            <div>
+              <h3>Anomaly episodes</h3>
+              <p>Static limits plus a rolling z-score with hysteresis. Each episode records start, end, peak, severity and rule.</p>
+            </div>
+          </article>
+          <article class="spec-item">
+            <span class="spec-num">07</span>
+            <div>
+              <h3>Top processes, opt-in</h3>
+              <p>Start with <code>--processes</code> to see the top programs by CPU and memory, and which ones were active when an episode opened.</p>
+            </div>
+          </article>
+          <article class="spec-item">
+            <span class="spec-num">08</span>
+            <div>
+              <h3>Exports and reports</h3>
+              <p>Download the selected window as CSV or JSON, print or save it as a PDF report, and turn on browser alerts.</p>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================ measurement -->
+    <section class="section" id="measurement" aria-labelledby="kernel-title">
+      <div class="container">
+        <header class="section-head">
+          <div>
+            <p class="kicker"><span>04</span>Honest measurement</p>
+            <h2 id="kernel-title">Direct kernel extraction, explained.</h2>
+          </div>
+          <p>
+            Every number on the dashboard traces back to one of these psutil calls, which read the operating
+            system's own counters. No value is invented or smoothed.
+          </p>
+        </header>
+        <div class="evidence-grid">
+          <article class="evidence-card">
+            <h3>Counters, not guesses</h3>
+            <ul class="calls">
+              <li><code>cpu_percent(percpu=True)</code><span>total and per-core load</span></li>
+              <li><code>cpu_stats()</code><span>context switches, interrupts, syscalls</span></li>
+              <li><code>virtual_memory()</code><span>used, available, swap</span></li>
+              <li><code>disk_io_counters()</code><span>bytes read / written</span></li>
+              <li><code>net_io_counters()</code><span>bytes sent / received</span></li>
+              <li><code>disk_usage()</code><span>space used / total</span></li>
+            </ul>
+          </article>
+          <article class="evidence-card">
+            <h3>Honest measurement</h3>
+            <p>
+              Speeds are counter deltas over a monotonic clock. A counter reset, a sleep gap or a clock step is
+              detected and recorded as a gap. Missing data is shown as unavailable, never as zero. When the
+              platform cannot report a metric, the UI says why.
+            </p>
+          </article>
+          <article class="evidence-card">
+            <h3>Anomaly detection</h3>
+            <p>
+              Static limits catch sustained load that crosses a known limit. A rolling z-score catches a sudden
+              jump that is unusual for this machine. Hysteresis needs 3 samples to open an episode and 5 to
+              clear it, so a single spike does not raise an alert. Each episode keeps its trigger statistics and
+              the programs responsible.
+            </p>
+          </article>
+        </div>
+        <div class="stack-row" aria-label="Technology stack">
+          <span class="stack-label">Built with</span>
+          <span class="chip">Python 3.11+</span>
+          <span class="chip">FastAPI</span>
+          <span class="chip">Uvicorn</span>
+          <span class="chip">psutil 7</span>
+          <span class="chip">SQLite · WAL</span>
+          <span class="chip">Chart.js 4</span>
+          <span class="chip">Vanilla JS</span>
+          <span class="chip">pytest</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================ CTA -->
+    <section class="cta-wrap" aria-labelledby="cta-title">
+      <div class="cta-band">
+        <div>
+          <p class="kicker"><span>Next</span>Start here</p>
+          <h2 id="cta-title">Ready to look inside your machine?</h2>
+          <p>
+            Open the live dashboard, or read the documentation for install steps, configuration, anomaly rules,
+            API endpoints and public deployment.
+          </p>
+        </div>
+        <div class="cta-actions">
+          <a class="btn lg" href="/dashboard">Launch dashboard</a>
+          <a class="btn ghost lg" href="/docs">Open documentation</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <div class="footer-brand">
+        <img src="/static/logo.svg" width="320" height="64" alt="resmon — System Resource Monitor">
+        <p>
+          A local, self-hosted monitor for one machine. CPU, memory, disk, network and kernel activity with
+          explainable anomaly episodes and a read-only API.
+        </p>
+      </div>
+      <div class="footer-col">
+        <h4>Explore</h4>
+        <a href="/">Overview</a>
+        <a href="/dashboard">Live dashboard</a>
+        <a href="/docs">Documentation</a>
+        <a href="/docs#api">API reference</a>
+      </div>
+      <div class="footer-col">
+        <h4>On this page</h4>
+        <a href="#run-locally">Run locally</a>
+        <a href="#architecture">Architecture</a>
+        <a href="#features">Features</a>
+        <a href="#measurement">Measurement</a>
+      </div>
+      <div class="footer-col">
+        <h4>More</h4>
+        <a href="/docs#deploy">Deploy publicly</a>
+        <a href="/api/docs">Swagger UI</a>
+        <a href="/openapi.json">OpenAPI schema</a>
+        <a href="/api/v1/health">Health endpoint</a>
+      </div>
+    </div>
+    <div class="footer-bottom">
+      <span>MIT License · © 2026 Alok Raj and Ansh Shukla</span>
+      <span>Built with Python · Runs locally · No telemetry leaves your machine</span>
+    </div>
+  </footer>
+
+  <script src="/static/site.js" defer></script>
+</body>
+</html>

@@ -337,7 +337,7 @@ Filled in during Phases 1–7. Format: one row per case, with the evidence locat
 | T-UI-01, 08, 09, 10, 11, 12 | 5 | Pass (manual) | Headless Edge screenshots during development; `docs/images/` | Live data, threshold lines, anomaly bands + banner, line breaks at gaps, window switching, binary units, `aria-label` on every canvas |
 | T-UI-02, 03, 06, 13 | 5 | See `docs/evidence/ui-states.md` | Headless screenshots of each state | |
 | T-UI-04, 05, 07 | 5 | Not run as a recorded case | — | 07 (disconnected → automatic recovery) is step 10–11 of `docs/DEMO.md`; 04/05 need a stalled/unwritable collector |
-| T-E2E-01 | 5–7 | Pass (review) | `index.html`/`app.js` load only `/static/...`; Chart.js vendored | Swagger UI at `/docs` uses a CDN and is not part of the dashboard |
+| T-E2E-01 | 5–7 | Pass (review) | `landing.html`/`docs.html`/`index.html` load only `/static/...`; Chart.js vendored | Swagger UI at `/api/docs` uses a CDN and is not part of the dashboard or documentation page |
 | T-E2E-02 | 5–7 | Pass | `docs/evidence/measurements.md`: p95 age when a 5 s poller first sees a sample 4831 ms (18 polls) | target 7500 ms |
 | T-E2E-03 | 5–7 | Pass | `docs/evidence/measurements.md` hard-kill case: rows before the kill are still present after restart (129 → 129) | |
 | T-E2E-04 | 5–7 | Pass | `docs/evidence/measurements.md`: whole app 0.664 % of one core while polled | |

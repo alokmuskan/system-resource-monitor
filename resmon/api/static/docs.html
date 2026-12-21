@@ -1,0 +1,884 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="auto">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Documentation — resmon</title>
+  <meta name="description" content="resmon documentation: install, run modes, CLI reference, configuration, dashboard guide, anomaly detection, API endpoints, public deployment, operations and troubleshooting.">
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+  <script>try { document.documentElement.dataset.theme = localStorage.getItem("resmon.theme") || "auto"; } catch (e) {}</script>
+  <link rel="stylesheet" href="/static/site.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="site-header-inner">
+      <a class="brand" href="/" aria-label="resmon home">
+        <img src="/static/logo-mark.svg" width="28" height="28" alt="">
+        <span class="brand-name">resmon</span>
+        <span class="brand-sub">System Resource Monitor</span>
+      </a>
+      <nav class="site-nav" aria-label="Primary">
+        <a href="/">Overview</a>
+        <a href="/dashboard">Dashboard</a>
+        <a href="/docs" class="active" aria-current="page">Documentation</a>
+        <a href="#api">API reference</a>
+        <button type="button" class="theme-toggle" data-theme-toggle aria-label="Change theme">◐ Auto</button>
+      </nav>
+    </div>
+  </header>
+
+  <section class="docs-hero">
+    <div class="docs-hero-inner">
+      <span class="eyebrow"><span class="pip" aria-hidden="true"></span>Documentation</span>
+      <h1>resmon documentation</h1>
+      <p class="lead">
+        Everything you need to install resmon, run it, read the dashboard, tune anomaly detection, use the
+        read-only API, and host a public demo of your own.
+      </p>
+      <div class="docs-meta">
+        <span class="chip">Version 1.0.0</span>
+        <span class="chip">Python 3.11–3.13</span>
+        <span class="chip">Local-first</span>
+        <span class="chip">Read-only API</span>
+        <span class="chip">MIT License</span>
+      </div>
+    </div>
+  </section>
+
+  <div class="docs-layout">
+    <aside class="docs-nav" aria-label="Documentation contents">
+      <h2>On this page</h2>
+      <a href="#getting-started" class="active">1. Getting started</a>
+      <a href="#architecture">2. Architecture</a>
+      <a href="#run-modes">3. Run modes and CLI</a>
+      <a href="#configuration">4. Configuration</a>
+      <a href="#dashboard">5. Dashboard guide</a>
+      <a href="#anomaly">6. Anomaly detection</a>
+      <a href="#api">7. API reference</a>
+      <a href="#deploy">8. Public deployment</a>
+      <a href="#operations">9. Operations</a>
+      <a href="#troubleshooting">10. Troubleshooting</a>
+      <a href="#faq">11. FAQ</a>
+      <div class="nav-extra">
+        <a href="/dashboard">Open dashboard →</a>
+        <a href="/api/docs">Swagger UI →</a>
+        <a href="/openapi.json">OpenAPI schema →</a>
+      </div>
+    </aside>
+
+    <main class="docs-content">
+      <!-- ============================================================ 1 -->
+      <section id="getting-started">
+        <h2><span class="num">01</span>Getting started</h2>
+        <p>
+          resmon (System Resource Monitor) is a local web app that measures one machine. It collects CPU,
+          memory, disk, network and kernel activity, stores every sample in SQLite, and serves a dashboard,
+          documentation and a read-only JSON API from one Python process.
+        </p>
+        <div class="callout warn">
+          <svg class="callout-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 2.4 17.5A2 2 0 0 0 4.1 20.5h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
+          <p>
+            <strong>A public deployment shows the server it runs on.</strong> A website cannot read a
+            visitor's CPU or memory. To monitor your own computer, run resmon on it.
+          </p>
+        </div>
+
+        <h3>Requirements</h3>
+        <ul>
+          <li><strong>Python 3.11, 3.12 or 3.13</strong> (reference environment: 3.13.5).</li>
+          <li><strong>pip</strong>, bundled with Python.</li>
+          <li><strong>~50 MB</strong> for the virtual environment and dependencies, plus the database.</li>
+          <li><strong>Browser:</strong> Chrome, Edge or Firefox 120+.</li>
+          <li><strong>No administrator rights</strong> are needed for any required metric.</li>
+          <li><strong>Network only during installation.</strong> The dashboard loads no external assets.</li>
+        </ul>
+
+        <h3>Install</h3>
+        <div class="code-wrap">
+          <div class="code-bar"><span>Terminal · Git Bash on Windows</span><button type="button" class="copy-btn">Copy</button></div>
+<pre><code>git clone https://github.com/alokmuskan/system-resource-monitor.git
+cd system-resource-monitor
+
+python -m venv .venv
+source .venv/Scripts/activate      <span class="c"># Linux / macOS: source .venv/bin/activate</span>
+
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+
+python -m resmon --help
+python -m resmon probe --count 3</code></pre>
+        </div>
+        <p>
+          <code>probe</code> prints three readings with units and does not touch the database or the HTTP server.
+          If it prints numbers, the installation works.
+        </p>
+        <p>
+          The clone step needs access to the GitHub repository. If the repository is private, make it public or
+          use your own copy. For development extras (tests and lint), run
+          <code>python -m pip install -r requirements-dev.txt</code>.
+        </p>
+
+        <h3>First run</h3>
+        <div class="code-wrap">
+          <div class="code-bar"><span>Terminal</span><button type="button" class="copy-btn">Copy</button></div>
+<pre><code>python -m resmon run</code></pre>
+        </div>
+        <p>
+          Open <code>http://127.0.0.1:8000</code>. This serves the overview page, the live dashboard at
+          <code>/dashboard</code>, this documentation at <code>/docs</code>, and the interactive API reference at
+          <code>/api/docs</code>. Stop the app with <code>Ctrl+C</code>. The run and any open episode close cleanly.
+        </p>
+        <div class="callout">
+          <svg class="callout-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>
+          <p>
+            On first start, resmon creates <code>data/resmon.db</code> and <code>logs/resmon.log</code>. Both are
+            runtime files and are ignored by git. The first sample appears after one collection interval
+            (5 seconds by default).
+          </p>
+        </div>
+        <p>
+          Next: learn the <a href="#run-modes">run modes</a>, or try a load demo under
+          <a href="#run-modes">Run modes and CLI</a>.
+        </p>
+      </section>
+
+      <!-- ============================================================ 2 -->
+      <section id="architecture">
+        <h2><span class="num">02</span>Architecture</h2>
+        <p>
+          One local process. No agents, no cloud service and no external database. The collector writes,
+          the API reads, and the browser only displays what the API returns.
+        </p>
+        <div class="code-wrap">
+          <div class="code-bar"><span>Data flow</span><button type="button" class="copy-btn">Copy</button></div>
+<pre><code>OS counters --&gt; collector thread (psutil) --&gt; SQLite (WAL: samples,
+                      |                        anomaly_events, collector_runs)
+                      |                              ^
+                      +--&gt; anomaly detector ---------+
+                                                     |
+ FastAPI (read-only /api/v1) &lt;----------------------+--&gt; browser UI</code></pre>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Component</th><th>Responsibility</th><th>Where</th></tr></thead>
+            <tbody>
+              <tr><td>Collector</td><td>Reads OS counters with psutil on a fixed cadence. Rates come from two readings, never from one.</td><td><code>resmon/collector/</code></td></tr>
+              <tr><td>Anomaly detector</td><td>Runs static threshold and rolling z-score rules. Opens and closes episodes with hysteresis.</td><td><code>resmon/anomaly/</code></td></tr>
+              <tr><td>Storage</td><td>SQLite in WAL mode. Stores samples, anomaly events and collector runs. Applies retention.</td><td><code>resmon/storage/</code></td></tr>
+              <tr><td>API</td><td>FastAPI endpoints under <code>/api/v1</code>. Every request opens a read-only connection, so the API can never change history.</td><td><code>resmon/api/</code></td></tr>
+              <tr><td>Web UI</td><td>Overview page, dashboard and documentation. Plain HTML, CSS and JavaScript with a vendored Chart.js. No build step.</td><td><code>resmon/api/static/</code></td></tr>
+              <tr><td>CLI</td><td>Commands for probe, run, collect, serve, calibrate and database maintenance.</td><td><code>resmon/cli.py</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          Configuration precedence is: <strong>CLI flag &gt; environment variable &gt; <code>config.toml</code> &gt;
+          built-in default</strong>. The database uses a UTC millisecond timestamp for every sample, so a clock
+          change or gap is visible in history.
+        </p>
+      </section>
+
+      <!-- ============================================================ 3 -->
+      <section id="run-modes">
+        <h2><span class="num">03</span>Run modes and CLI</h2>
+        <p>
+          Start with <code>run</code> for normal use. The other modes help with diagnostics, demos and
+          maintenance.
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Mode</th><th>Command</th><th>What it does</th></tr></thead>
+            <tbody>
+              <tr><td>All-in-one (default)</td><td><code>python -m resmon run</code></td><td>Starts the collector thread, initialises the database and serves the UI and API on <code>127.0.0.1:8000</code>.</td></tr>
+              <tr><td>Server only</td><td><code>python -m resmon serve</code></td><td>Serves the UI and API from an existing database. No collector runs. Health reports <code>collector.state = "stopped"</code>, so the UI shows stored history.</td></tr>
+              <tr><td>Collector only</td><td><code>python -m resmon collect</code></td><td>Samples and stores data. No HTTP server. Runs until <code>Ctrl+C</code>, or stops after <code>--count N</code> samples.</td></tr>
+              <tr><td>Probe</td><td><code>python -m resmon probe --count 3</code></td><td>Prints N readings with units. Touches neither the database nor the server.</td></tr>
+              <tr><td>Calibrate</td><td><code>python -m resmon calibrate --window 30m</code></td><td>Suggests thresholds from recorded normal use and replays the history through the real detector.</td></tr>
+              <tr><td>Database</td><td><code>python -m resmon db ...</code></td><td>Initialise, inspect, check, prune or export the SQLite database.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Common commands</h3>
+        <div class="code-wrap">
+          <div class="code-bar"><span>Terminal</span><button type="button" class="copy-btn">Copy</button></div>
+<pre><code><span class="c"># Quick check without a database</span>
+python -m resmon probe --count 3
+
+<span class="c"># Normal use</span>
+python -m resmon run
+
+<span class="c"># Demo mode: 1 s sampling and the top-processes panel</span>
+python -m resmon run --interval-ms 1000 --processes
+
+<span class="c"># Serve stored history on another port, without a collector</span>
+python -m resmon serve --port 8001
+
+<span class="c"># Collect 12 samples and exit</span>
+python -m resmon collect --count 12</code></pre>
+        </div>
+
+        <h3>CLI reference</h3>
+        <div class="table-wrap">
+          <table class="cli-table">
+            <thead><tr><th>Command</th><th>Purpose</th></tr></thead>
+            <tbody>
+              <tr><td><code>resmon probe [--count N] [--json] [--interval-ms MS]</code></td><td>Print readings without touching the database. <code>--json</code> emits API-shaped objects.</td></tr>
+              <tr><td><code>resmon run [--interval-ms MS] [--port P] [--host H] [--processes]</code></td><td>Collect and serve in one process. This is the default mode.</td></tr>
+              <tr><td><code>resmon collect [--count N] [--interval-ms MS] [--processes]</code></td><td>Collect and store only. No HTTP server.</td></tr>
+              <tr><td><code>resmon serve [--port P] [--host H] [--processes]</code></td><td>Serve the UI and API from an existing database. No collector.</td></tr>
+              <tr><td><code>resmon calibrate [--window 30m] [--write PATH]</code></td><td>Suggest thresholds and replay episode counts. <code>--write</code> creates a new config file and never overwrites one.</td></tr>
+              <tr><td><code>resmon db init | stats | check | prune [--dry-run] [--vacuum]</code></td><td>Create or migrate the schema, inspect counts and baseline, test integrity, or apply retention.</td></tr>
+              <tr><td><code>resmon db export --last 1h [--format csv|json] [--layout long|wide] [--dataset samples|events]</code></td><td>Export a bounded range to a file, or to stdout with <code>-o -</code>.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          Global options: <code>--config PATH</code>, <code>--db PATH</code>, <code>--log-level LEVEL</code> and
+          <code>--version</code>. Use <code>--processes</code> (or <code>api.expose_processes = true</code>) to
+          enable the top-processes panel and event attribution. It is off by default.
+        </p>
+
+        <h3>Demonstrate an anomaly</h3>
+        <p>
+          Run resmon at a 1-second interval in one terminal. Then start a controlled CPU load in a second
+          terminal:
+        </p>
+        <div class="code-wrap">
+          <div class="code-bar"><span>Terminal 1</span><button type="button" class="copy-btn">Copy</button></div>
+<pre><code>python -m resmon run --interval-ms 1000 --processes</code></pre>
+        </div>
+        <div class="code-wrap">
+          <div class="code-bar"><span>Terminal 2</span><button type="button" class="copy-btn">Copy</button></div>
+<pre><code>python scripts/generate_load.py cpu --seconds 30</code></pre>
+        </div>
+        <p>
+          After 3 consecutive samples above 85 % CPU, an episode opens. A banner appears, a band is drawn on
+          the CPU chart, and the event appears in the anomaly table. It closes after 5 samples below 80 %.
+          The load script also supports <code>memory</code>, <code>disk</code> and <code>net</code> modes.
+        </p>
+
+        <h3>Calibrate thresholds</h3>
+        <div class="code-wrap">
+          <div class="code-bar"><span>Terminal</span><button type="button" class="copy-btn">Copy</button></div>
+<pre><code>python -m resmon calibrate --window 30m
+python -m resmon calibrate --window 30m --write config.toml</code></pre>
+        </div>
+        <p>
+          Let resmon record about 30 minutes of normal use first. Calibration shows percentiles, the current
+          limit, a suggested limit and how many episodes each limit would have raised. It needs at least 60
+          samples. <code>--write</code> creates a new file only; if the file exists, paste the snippet yourself.
+        </p>
+      </section>
+
+      <!-- ============================================================ 4 -->
+      <section id="configuration">
+        <h2><span class="num">04</span>Configuration</h2>
+        <p>
+          The built-in defaults match the specification. To make settings visible and editable, copy the
+          template:
+        </p>
+        <div class="code-wrap">
+          <div class="code-bar"><span>Terminal</span><button type="button" class="copy-btn">Copy</button></div>
+<pre><code>cp config.example.toml config.toml</code></pre>
+        </div>
+
+        <h3>Full reference (defaults)</h3>
+        <div class="code-wrap">
+          <div class="code-bar"><span>config.toml</span><button type="button" class="copy-btn">Copy</button></div>
+<pre><code>[collector]
+interval_ms = 5000            <span class="c"># 500..10000; 1000 for demos</span>
+gap_factor = 3                <span class="c"># dt &gt; factor x interval =&gt; gap</span>
+disk_space_path = ""          <span class="c"># empty = volume that holds the database</span>
+
+[storage]
+path = "data/resmon.db"
+prune_interval_s = 3600
+
+[storage.retention_days]
+samples = 7
+events = 90
+runs = 90
+
+[api]
+host = "127.0.0.1"
+port = 8000
+ui_refresh_ms = 5000          <span class="c"># effective poll rate = max(this, interval_ms)</span>
+max_points = 1200
+docs_enabled = true           <span class="c"># /api/docs and /openapi.json</span>
+expose_processes = false      <span class="c"># or run with --processes</span>
+
+[anomaly]
+trigger_samples = 3
+clear_samples = 5
+clear_margin_pct = 5.0
+clear_margin_ratio = 0.2
+
+[anomaly.cpu]
+threshold_pct = 85.0
+
+[anomaly.memory]
+threshold_pct = 90.0
+
+[anomaly.disk]
+read_threshold_bps = 20971520     <span class="c"># 20 MiB/s</span>
+write_threshold_bps = 20971520    <span class="c"># 20 MiB/s</span>
+
+[anomaly.network]
+sent_threshold_bps = 5242880      <span class="c"># 5 MiB/s</span>
+recv_threshold_bps = 5242880      <span class="c"># 5 MiB/s</span>
+
+[anomaly.zscore]
+window = 300
+k = 3.0
+min_samples = 60
+
+[anomaly.zscore.min_value]        <span class="c"># meaningful-value floors</span>
+cpu = 25.0                        <span class="c"># percent</span>
+memory = 70.0                     <span class="c"># percent</span>
+disk_read = 5242880               <span class="c"># bytes/s (5 MiB/s)</span>
+disk_write = 5242880
+net_sent = 2097152                <span class="c"># bytes/s (2 MiB/s)</span>
+net_recv = 2097152
+
+[logging]
+path = "logs/resmon.log"
+level = "INFO"</code></pre>
+        </div>
+
+        <h3>Environment variables</h3>
+        <p>Only four overrides exist. Everything else belongs in <code>config.toml</code>.</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Variable</th><th>Overrides</th><th>Use case</th></tr></thead>
+            <tbody>
+              <tr><td><code>RESMON_DB_PATH</code></td><td><code>storage.path</code></td><td>Keep history on another drive, or use a throwaway demo database.</td></tr>
+              <tr><td><code>RESMON_HOST</code></td><td><code>api.host</code></td><td>Bind to another address. The default is loopback only.</td></tr>
+              <tr><td><code>RESMON_PORT</code></td><td><code>api.port</code></td><td>Use another port when 8000 is busy.</td></tr>
+              <tr><td><code>RESMON_LOG_LEVEL</code></td><td><code>logging.level</code></td><td>Set <code>DEBUG</code> while diagnosing a platform issue.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Validation</h3>
+        <ul>
+          <li><code>interval_ms</code> below 500 or above 10000: exit 2 at startup with a clear message.</li>
+          <li>Unknown key: warning lists the key; startup continues.</li>
+          <li>Port already in use: exit 1; try <code>RESMON_PORT=8001</code> or <code>--port 8001</code>.</li>
+          <li>Database directory not writable: exit 2 with the path and OS error.</li>
+          <li>Retention <code>0</code>: pruning is disabled for that table.</li>
+        </ul>
+        <div class="callout">
+          <svg class="callout-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>
+          <p>
+            Setting <code>docs_enabled = false</code> disables <code>/api/docs</code> (Swagger UI) and
+            <code>/openapi.json</code>. The static documentation page at <code>/docs</code> stays available,
+            because it loads no external assets.
+          </p>
+        </div>
+      </section>
+
+      <!-- ============================================================ 5 -->
+      <section id="dashboard">
+        <h2><span class="num">05</span>Dashboard guide</h2>
+        <p>
+          Open <code>/dashboard</code>. The page polls the read-only API and draws every value the API returns.
+          The client never invents, interpolates or smooths a value.
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Panel</th><th>What it shows</th></tr></thead>
+            <tbody>
+              <tr><td>KPI tiles</td><td>Current CPU %, memory %, disk space % and network rates. Disk read/write rates appear under the network tile.</td></tr>
+              <tr><td>CPU chart</td><td>CPU utilization over the selected window, with the configured limit line and shaded anomaly bands.</td></tr>
+              <tr><td>Memory chart</td><td>Memory used % over the selected window, with the configured limit line.</td></tr>
+              <tr><td>Disk throughput</td><td>Read (solid) and write (dashed) rates in MiB/s, across all block devices.</td></tr>
+              <tr><td>Network throughput</td><td>Received (solid) and sent (dashed) rates in MiB/s, across all adapters the OS reports.</td></tr>
+              <tr><td>Kernel activity</td><td>Context switches, interrupts and system calls per second. Counters the OS does not report are left out, not drawn as zero.</td></tr>
+              <tr><td>Per-core heatmap</td><td>One row per logical CPU. Stronger colour means a busier core. Hover a cell for the average and sample count.</td></tr>
+              <tr><td>Top processes</td><td>Opt-in. Top programs by CPU and by memory, with PID, CPU % and memory. Scanned in the background, not per request.</td></tr>
+              <tr><td>Anomaly events</td><td>Episodes in the selected window. Select a row for trigger statistics, baseline values, end reason and responsible processes.</td></tr>
+              <tr><td>Window statistics</td><td>Min, average, p95, max and sample count per metric, plus downloads for the selected window.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Controls</h3>
+        <ul>
+          <li><strong>Window:</strong> 5 m, 15 m, 1 h, 6 h or 24 h of history.</li>
+          <li><strong>Refresh:</strong> 1 s, 2 s or 5 s. The effective poll rate is never faster than the collection interval.</li>
+          <li><strong>Theme:</strong> Auto follows the operating system; Light and Dark override it. The choice is stored in the browser.</li>
+          <li><strong>Alerts:</strong> asks the browser for permission and shows a desktop notification when a new episode opens. Nothing leaves the machine.</li>
+          <li><strong>Report:</strong> prints the page or saves it as a PDF using the browser print dialog.</li>
+          <li><strong>Status bar:</strong> collector state, interval, samples written and stored, database size, collector CPU cost, event counts and warnings.</li>
+        </ul>
+        <p>
+          When a collection gap occurs, the chart line breaks instead of connecting across the gap. When a
+          metric is missing, the UI shows <em>unavailable</em> with the reason from the API. A stale value shows
+          its sample time.
+        </p>
+
+        <h3>Downloads</h3>
+        <p>
+          Under <em>Window statistics</em>, download samples as long CSV (one row per metric), wide CSV (one
+          column per metric), events as CSV, or both as JSON. The same data is available from
+          <code>GET /api/v1/export</code> and <code>resmon db export</code>.
+        </p>
+        <div class="callout warn">
+          <svg class="callout-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 2.4 17.5A2 2 0 0 0 4.1 20.5h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
+          <p>
+            Platform limits: Windows does not count loopback (localhost) traffic in its network counters.
+            macOS does not report disk I/O, so that chart shows unavailable. Containers report the
+            container/VM view. Virtual adapters (VPN, WSL) can double-count network bytes.
+          </p>
+        </div>
+      </section>
+
+      <!-- ============================================================ 6 -->
+      <section id="anomaly">
+        <h2><span class="num">06</span>Anomaly detection</h2>
+        <p>
+          resmon uses two explainable rule families. They run on every evaluated sample, and each episode
+          records which rule fired.
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Rule</th><th>Question it answers</th><th>Default behaviour</th></tr></thead>
+            <tbody>
+              <tr><td><code>static_threshold</code></td><td>Is the machine past a limit we set?</td><td>Opens after 3 consecutive samples at or above the limit.</td></tr>
+              <tr><td><code>zscore</code></td><td>Is this unusual for this machine right now?</td><td>Opens when a value is <code>k</code> standard deviations above its rolling baseline and above a meaningful-value floor.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Default limits and z-score floors</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Metric</th><th>Static limit</th><th>Z-score floor</th></tr></thead>
+            <tbody>
+              <tr><td><code>cpu</code></td><td>85 %</td><td>25 %</td></tr>
+              <tr><td><code>memory</code></td><td>90 %</td><td>70 %</td></tr>
+              <tr><td><code>disk_read</code></td><td>20 MiB/s</td><td>5 MiB/s</td></tr>
+              <tr><td><code>disk_write</code></td><td>20 MiB/s</td><td>5 MiB/s</td></tr>
+              <tr><td><code>net_sent</code></td><td>5 MiB/s</td><td>2 MiB/s</td></tr>
+              <tr><td><code>net_recv</code></td><td>5 MiB/s</td><td>2 MiB/s</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Episode lifecycle</h3>
+        <ol class="docs-steps">
+          <li><strong>Trigger.</strong> A metric must breach its trigger condition for 3 consecutive evaluated samples. At the default 5 s interval, that is about 15 s.</li>
+          <li><strong>Open.</strong> resmon stores the start time, peak, limit in force, rule and parameters. A banner and a shaded chart band appear.</li>
+          <li><strong>Update.</strong> The peak and sample count update while the episode is open. Severity is upgraded in place and never downgraded.</li>
+          <li><strong>Clear.</strong> The value must stay below the clear margin for 5 consecutive samples: 5 points below the limit for percent metrics, or 20 % below the limit for rate metrics.</li>
+          <li><strong>Close.</strong> The episode is closed with an end reason: <code>cleared</code>, <code>collector_gap</code>, <code>shutdown_unknown</code> or <code>manual</code>. A gap or shutdown closes an open episode.</li>
+        </ol>
+        <div class="callout">
+          <svg class="callout-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>
+          <p>
+            Hysteresis is why resmon uses 3 samples to open and 5 to clear. A value hovering near the limit
+            does not flap between open and closed. The trade-off: an excursion shorter than 3 samples cannot
+            become an episode. Use <code>--interval-ms 1000</code> for short demos.
+          </p>
+        </div>
+
+        <h3>Severity</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Condition</th><th>Severity</th></tr></thead>
+            <tbody>
+              <tr><td>Percent metric at or above limit + 10 points (for example, CPU ≥ 95 % with an 85 % limit)</td><td><code>critical</code></td></tr>
+              <tr><td>Rate metric at or above 2 × limit (for example, disk ≥ 40 MiB/s with a 20 MiB/s limit)</td><td><code>critical</code></td></tr>
+              <tr><td>Any other static-threshold breach</td><td><code>warning</code></td></tr>
+              <tr><td>Any z-score episode</td><td><code>warning</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Z-score and calibration settings</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Setting</th><th>Default</th><th>Meaning</th></tr></thead>
+            <tbody>
+              <tr><td><code>trigger_samples</code></td><td>3</td><td>Consecutive breaching samples needed to open an episode.</td></tr>
+              <tr><td><code>clear_samples</code></td><td>5</td><td>Consecutive clearing samples needed to close it.</td></tr>
+              <tr><td><code>clear_margin_pct</code></td><td>5.0</td><td>Percent metrics must fall this many points below the limit.</td></tr>
+              <tr><td><code>clear_margin_ratio</code></td><td>0.2</td><td>Rate metrics must fall to 80 % of the limit.</td></tr>
+              <tr><td><code>zscore.window</code></td><td>300</td><td>Rolling baseline size in samples.</td></tr>
+              <tr><td><code>zscore.k</code></td><td>3.0</td><td>Standard deviations above the baseline needed to trigger.</td></tr>
+              <tr><td><code>zscore.min_samples</code></td><td>60</td><td>Samples needed before z-score evaluation starts.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          At the default 5 s interval, z-score evaluation starts after about 5 minutes and the baseline is full
+          after about 25 minutes. A sustained load is eventually absorbed into the baseline. That is why the
+          static rule exists. Disk space is shown in the dashboard but is not an anomaly rule in version 1.0.
+        </p>
+        <div class="callout warn">
+          <svg class="callout-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 2.4 17.5A2 2 0 0 0 4.1 20.5h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
+          <p>
+            Default limits are generic. This development laptop idles at 84–95 % memory, so the 90 % memory
+            limit fires during normal use until you calibrate. Run <code>resmon calibrate</code> after a normal
+            recording period.
+          </p>
+        </div>
+      </section>
+
+      <!-- ============================================================ 7 -->
+      <section id="api">
+        <h2><span class="num">07</span>API reference</h2>
+        <p>
+          Base URL: <code>/api/v1</code>. Responses are JSON. Times are Unix epoch milliseconds. Rates are bytes
+          per second. The API is read-only: every handler opens its own read-only SQLite connection, so it can
+          never modify history.
+        </p>
+        <p>
+          Interactive documentation: <a href="/api/docs">Swagger UI at /api/docs</a> and the
+          <a href="/openapi.json">OpenAPI schema at /openapi.json</a>. Both are enabled by default and can be
+          turned off with <code>docs_enabled = false</code>.
+        </p>
+
+        <h3>Endpoints</h3>
+        <div class="table-wrap">
+          <table class="endpoints">
+            <thead><tr><th>Method and path</th><th>Description</th></tr></thead>
+            <tbody>
+              <tr><td><span class="method">GET</span> <code>/api/v1/health</code></td><td>Liveness and degradation report. Always returns 200; <code>status</code> is <code>ok</code>, <code>degraded</code> or <code>stalled</code>. Includes collector state, storage counts, thresholds and warnings.</td></tr>
+              <tr><td><span class="method">GET</span> <code>/api/v1/system</code></td><td>Static host facts captured at startup: host name, platform, versions, CPU count, RAM, volumes and network interfaces.</td></tr>
+              <tr><td><span class="method">GET</span> <code>/api/v1/samples/latest</code></td><td>The newest stored sample. Returns 404 until the first sample exists.</td></tr>
+              <tr><td><span class="method">GET</span> <code>/api/v1/samples</code></td><td>Bucketed history series for <code>from</code> and <code>to</code> (epoch ms). Optional <code>bucket</code> in ms. Never returns more than <code>max_points</code> (1200). Default range: last 5 minutes.</td></tr>
+              <tr><td><span class="method">GET</span> <code>/api/v1/events</code></td><td>Anomaly episodes overlapping the range, newest first. Filters: <code>from</code>, <code>to</code>, <code>metric</code>, <code>rule</code>, <code>status</code> (<code>all</code>, <code>open</code>, <code>closed</code>), <code>limit</code> (max 1000).</td></tr>
+              <tr><td><span class="method">GET</span> <code>/api/v1/events/{id}</code></td><td>One episode with its <code>detail</code> JSON: trigger statistics, parameters, close statistics and process attribution.</td></tr>
+              <tr><td><span class="method">GET</span> <code>/api/v1/summary</code></td><td>Min, average, p95, max and sample count per metric. Use <code>window</code> (<code>5m</code>, <code>15m</code>, <code>1h</code>, <code>6h</code>, <code>24h</code>) or <code>from</code> and <code>to</code> together.</td></tr>
+              <tr><td><span class="method">GET</span> <code>/api/v1/processes</code></td><td>Opt-in. Top processes by CPU and by memory (RSS) from a cached snapshot. Returns 404 unless resmon started with <code>--processes</code>. Never scans per request.</td></tr>
+              <tr><td><span class="method">GET</span> <code>/api/v1/export</code></td><td>Download a bounded range. <code>from</code> and <code>to</code> are required. <code>format</code>: <code>csv</code> or <code>json</code>; <code>layout</code>: <code>long</code> or <code>wide</code>; <code>dataset</code>: <code>samples</code> or <code>events</code>.</td></tr>
+              <tr><td><span class="method">GET</span> <code>/api/v1/cores</code></td><td>Per-logical-core CPU % as a matrix of bucket averages for the per-core heatmap. Optional <code>columns</code> from 10 to 400 (default 120).</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Example requests</h3>
+        <div class="code-wrap">
+          <div class="code-bar"><span>Terminal · curl</span><button type="button" class="copy-btn">Copy</button></div>
+<pre><code>curl http://127.0.0.1:8000/api/v1/health
+curl "http://127.0.0.1:8000/api/v1/summary?window=1h"
+curl "http://127.0.0.1:8000/api/v1/events?status=open"
+curl "http://127.0.0.1:8000/api/v1/samples?from=1700000000000&amp;to=1700000600000"
+curl "http://127.0.0.1:8000/api/v1/export?from=1700000000000&amp;to=1700000600000&amp;format=csv"</code></pre>
+        </div>
+
+        <h3>Error envelope</h3>
+        <p>Every error uses one JSON shape:</p>
+        <div class="code-wrap">
+          <div class="code-bar"><span>JSON</span><button type="button" class="copy-btn">Copy</button></div>
+<pre><code>{
+  "error": {
+    "code": "invalid_parameter",
+    "message": "unknown status 'maybe'",
+    "details": { "allowed": ["all", "open", "closed"] }
+  }
+}</code></pre>
+        </div>
+        <p>
+          Common codes: <code>invalid_parameter</code> (400 or 422), <code>invalid_range</code> (400),
+          <code>not_found</code> (404), <code>storage_unavailable</code> (503), <code>not_ready</code> (503)
+          and <code>internal_error</code> (500). Error details never include a traceback.
+        </p>
+        <div class="callout warn">
+          <svg class="callout-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 2.4 17.5A2 2 0 0 0 4.1 20.5h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
+          <p>
+            The API has no authentication. On a public deployment, anyone with the URL can read host
+            telemetry and process names. Keep <code>--processes</code> off in public. Swagger UI at
+            <code>/api/docs</code> loads its JavaScript and CSS from a CDN, so it needs internet access. The
+            rest of the site loads no external assets.
+          </p>
+        </div>
+      </section>
+
+      <!-- ============================================================ 8 -->
+      <section id="deploy">
+        <h2><span class="num">08</span>Public deployment</h2>
+        <p>
+          You can host a public demo like this site on a Platform as a Service. Render is one option that
+          runs a Python web service directly from a Git repository. A small free instance is enough for the
+          demo.
+        </p>
+        <div class="callout warn">
+          <svg class="callout-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 2.4 17.5A2 2 0 0 0 4.1 20.5h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
+          <p>
+            <strong>A public deployment shows the server, not the visitor.</strong> Render containers also
+            report the container/VM view of CPU and memory. To monitor your own PC, run resmon locally.
+          </p>
+        </div>
+
+        <h3>Deploy on Render</h3>
+        <ol class="docs-steps">
+          <li>Push the project to GitHub. Make the repository public, or give Render access to the private repository.</li>
+          <li>Sign in to Render and select <strong>New +</strong>, then <strong>Web Service</strong>.</li>
+          <li>Connect the GitHub repository <code>alokmuskan/system-resource-monitor</code>. Choose branch <code>dev</code> (or <code>main</code> if you merged it).</li>
+          <li>Enter the build and start commands below. Set the health check path to <code>/api/v1/health</code>.</li>
+          <li>Add the environment variable <code>PYTHON_VERSION=3.13.5</code> (or another supported 3.13 release).</li>
+          <li>Select <strong>Create Web Service</strong> and wait for the first build. Then open <code>https://&lt;service-name&gt;.onrender.com/</code>.</li>
+        </ol>
+
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Render setting</th><th>Value</th></tr></thead>
+            <tbody>
+              <tr><td>Name</td><td>Any name, for example <code>system-resource-monitor</code></td></tr>
+              <tr><td>Branch</td><td><code>dev</code> (or <code>main</code>, whichever branch you deploy)</td></tr>
+              <tr><td>Root Directory</td><td>Leave empty</td></tr>
+              <tr><td>Runtime</td><td>Python 3</td></tr>
+              <tr><td>Build Command</td><td><code>pip install -r requirements.txt</code></td></tr>
+              <tr><td>Start Command</td><td><code>python -m resmon run --host 0.0.0.0 --port $PORT</code></td></tr>
+              <tr><td>Health Check Path</td><td><code>/api/v1/health</code></td></tr>
+              <tr><td>Instance Type</td><td>Free (for a demo)</td></tr>
+              <tr><td>Environment Variable</td><td><code>PYTHON_VERSION=3.13.5</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>What happens on the free plan</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Topic</th><th>What to know</th></tr></thead>
+            <tbody>
+              <tr><td>Sleep</td><td>A free web service sleeps after about 15 minutes without traffic. The first request then takes about 30–60 seconds to wake it.</td></tr>
+              <tr><td>Storage</td><td>The filesystem is ephemeral. <code>data/resmon.db</code> is lost on restart or redeploy, so history starts again. A persistent disk is a paid feature. To use one, mount it at <code>/opt/render/project/src/data</code> and set <code>RESMON_DB_PATH=/opt/render/project/src/data/resmon.db</code>.</td></tr>
+              <tr><td>Metrics</td><td>The container/cgroup view of CPU and memory, not the physical host and not the visitor's computer.</td></tr>
+              <tr><td>Security</td><td>No authentication. Anyone with the URL can open the dashboard, the API and the API docs. Do not enable <code>--processes</code> in public. Do not put secrets in the service.</td></tr>
+              <tr><td>Costs and limits</td><td>Free plans change. Check the Render dashboard for current limits, disk pricing and idle behaviour.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>URLs after deployment</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Path</th><th>Page</th></tr></thead>
+            <tbody>
+              <tr><td><code>/</code></td><td>Overview page with live readings from the server and run instructions.</td></tr>
+              <tr><td><code>/dashboard</code></td><td>Live dashboard.</td></tr>
+              <tr><td><code>/docs</code></td><td>This documentation page.</td></tr>
+              <tr><td><code>/api/docs</code></td><td>Swagger UI (loads CDN assets; disable with <code>docs_enabled = false</code>).</td></tr>
+              <tr><td><code>/openapi.json</code></td><td>OpenAPI schema for the read-only API.</td></tr>
+              <tr><td><code>/api/v1/health</code></td><td>Health check endpoint. Returns JSON.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Monitor your own PC from a public URL</h3>
+        <p>
+          Run resmon locally, then expose only the local port through a private tunnel. For example,
+          <code>ngrok http 8000</code> or a Cloudflare Tunnel. For your own access, an SSH tunnel is safer:
+          <code>ssh -L 8000:127.0.0.1:8000 host</code>. Never expose an unauthenticated telemetry port directly
+          to the open internet. Put access control in front if other people must reach it.
+        </p>
+        <div class="callout">
+          <svg class="callout-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>
+          <p>
+            The start command binds to <code>0.0.0.0</code> inside the Render container because Render forwards
+            traffic to <code>$PORT</code>. On your own computer, keep the default bind <code>127.0.0.1</code>.
+          </p>
+        </div>
+      </section>
+
+      <!-- ============================================================ 9 -->
+      <section id="operations">
+        <h2><span class="num">09</span>Operations</h2>
+        <h3>Runtime files</h3>
+        <div class="code-wrap">
+          <div class="code-bar"><span>Project folder</span><button type="button" class="copy-btn">Copy</button></div>
+<pre><code>system-resource-monitor/
+├── data/
+│   ├── resmon.db           <span class="c"># primary SQLite database</span>
+│   ├── resmon.db-wal       <span class="c"># write-ahead log (transient)</span>
+│   ├── resmon.db-shm       <span class="c"># shared-memory index (transient)</span>
+│   └── backups/            <span class="c"># pre-migration copies</span>
+└── logs/
+    └── resmon.log          <span class="c"># rotating log, 5 files x 2 MiB</span></code></pre>
+        </div>
+
+        <h3>Retention and pruning</h3>
+        <ul>
+          <li>Samples: <strong>7 days</strong>. Closed events: <strong>90 days</strong>. Closed runs: <strong>90 days</strong>.</li>
+          <li>Pruning runs at startup and every <code>prune_interval_s</code> (3600 s by default).</li>
+          <li>Open episodes are never pruned. Retention <code>0</code> disables pruning for that table.</li>
+          <li>Measured history size on the development laptop: about 25 MiB for 7 days at 5 s, about 126 MiB at 1 s.</li>
+        </ul>
+
+        <h3>Backup and restore</h3>
+        <div class="code-wrap">
+          <div class="code-bar"><span>Terminal · consistent online backup</span><button type="button" class="copy-btn">Copy</button></div>
+<pre><code>sqlite3 data/resmon.db ".backup 'data/backups/resmon-$(date +%Y%m%d-%H%M).db'"</code></pre>
+        </div>
+        <p>
+          To restore, stop the app and replace <code>data/resmon.db</code>. Remove stale
+          <code>resmon.db-wal</code> and <code>resmon.db-shm</code> files from the new state if they do not
+          belong to the restored file. Start the app and run <code>python -m resmon db check</code>. For a
+          simple offline backup, stop the app and copy the database, WAL and SHM files together. Backups are
+          manual; resmon does not schedule them.
+        </p>
+
+        <h3>Maintenance commands</h3>
+        <div class="code-wrap">
+          <div class="code-bar"><span>Terminal</span><button type="button" class="copy-btn">Copy</button></div>
+<pre><code>python -m resmon db stats
+python -m resmon db check
+python -m resmon db prune --dry-run
+python -m resmon db prune
+python -m resmon db prune --vacuum      <span class="c"># stop the collector first</span>
+python -m resmon db export --last 1h    <span class="c"># samples as long CSV</span>
+python -m resmon db export --last 1d --dataset events --format json</code></pre>
+        </div>
+        <p>
+          <code>db stats</code> shows row counts, time range, database size and the per-metric baseline.
+          <code>db check</code> runs <code>PRAGMA quick_check</code>, checks the schema version and journal mode,
+          and performs a write test. Run <code>db check</code> and <code>db prune --vacuum</code> with the
+          collector stopped. Other commands are safe while another instance collects.
+        </p>
+
+        <h3>Reset history</h3>
+        <div class="code-wrap">
+          <div class="code-bar"><span>Terminal</span><button type="button" class="copy-btn">Copy</button></div>
+<pre><code><span class="c"># Stop the app first. This deletes all history.</span>
+rm -f data/resmon.db data/resmon.db-wal data/resmon.db-shm
+python -m resmon db init</code></pre>
+        </div>
+
+        <h3>Logs and upgrades</h3>
+        <p>
+          Logs rotate at <code>logs/resmon.log</code> (5 files × 2 MiB). One line records each startup with
+          versions and platform; one line records each shutdown with totals. On upgrade: back up the database,
+          pull the new code, reinstall requirements if they changed, and start the app. Migrations run
+          automatically and write a pre-migration copy to <code>data/backups/</code>. If the database schema is
+          newer than the code supports, resmon refuses to start instead of guessing.
+        </p>
+      </section>
+
+      <!-- ============================================================ 10 -->
+      <section id="troubleshooting">
+        <h2><span class="num">10</span>Troubleshooting</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Symptom</th><th>Likely cause</th><th>Action</th></tr></thead>
+            <tbody>
+              <tr><td><code>ModuleNotFoundError: resmon</code></td><td>Wrong working directory or package not installed.</td><td>Run from the repository root, or install with <code>python -m pip install -e .</code>.</td></tr>
+              <tr><td>Port 8000 already in use</td><td>Another instance or app uses the port.</td><td>Use <code>RESMON_PORT=8001 python -m resmon run</code> or <code>--port 8001</code>.</td></tr>
+              <tr><td>Dashboard loads but charts are empty</td><td>No samples yet, empty range, or wrong clock.</td><td>Check <code>/api/v1/samples/latest</code> and the status bar. Wait one interval.</td></tr>
+              <tr><td>Disk chart shows unavailable</td><td>macOS does not report disk I/O.</td><td>Expected platform limit. Other metrics still work.</td></tr>
+              <tr><td><code>database is locked</code> for more than 5 s</td><td>Another process or <code>db prune --vacuum</code> holds the write lock.</td><td>Stop the other instance. Do not run two collectors on one database.</td></tr>
+              <tr><td><code>attempt to write a readonly database</code></td><td>The database directory is not writable.</td><td>Fix permissions or set <code>RESMON_DB_PATH</code> to a writable path.</td></tr>
+              <tr><td>No anomalies ever appear</td><td>Limits are above normal load, or z-score is warming up.</td><td>Calibrate, run <code>resmon db stats</code>, and test with <code>scripts/generate_load.py</code>.</td></tr>
+              <tr><td>First CPU value looks wrong or zero</td><td>Interval below 500 ms or priming skipped.</td><td>Keep <code>interval_ms</code> at 500 or higher.</td></tr>
+              <tr><td>Firewall prompt on Windows</td><td>Windows Defender Firewall sees the listening socket.</td><td>Allow on loopback only, or keep the default host <code>127.0.0.1</code>.</td></tr>
+              <tr><td><code>UnicodeEncodeError</code> in the console</td><td>Legacy console code page.</td><td>Use Windows Terminal, or run <code>PYTHONIOENCODING=utf-8 python -m resmon run</code>.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ============================================================ 11 -->
+      <section id="faq" class="faq">
+        <h2><span class="num">11</span>FAQ</h2>
+        <details open>
+          <summary>Why does the public site not show my computer's CPU or memory?</summary>
+          <p>
+            A web page in your browser cannot read your computer's hardware counters. The public deployment
+            only shows the server that runs resmon. Install and run resmon on your own machine to see its
+            metrics.
+          </p>
+        </details>
+        <details>
+          <summary>Does resmon send my data anywhere?</summary>
+          <p>
+            No. The dashboard, landing page and documentation load only local assets and call the local API.
+            The only network step is installing dependencies. Swagger UI at <code>/api/docs</code> loads its
+            assets from a CDN and can be disabled.
+          </p>
+        </details>
+        <details>
+          <summary>How much CPU and disk does resmon use?</summary>
+          <p>
+            On the development laptop (12 logical CPUs, Windows 11), the collector used 0.18 % of one core at
+            the 5 s default. The whole app used 0.62 % while the dashboard polled. History measured about
+            25 MiB for 7 days at 5 s and about 126 MiB at 1 s. Your numbers depend on your machine.
+          </p>
+        </details>
+        <details>
+          <summary>Why did a short CPU spike not create an alert?</summary>
+          <p>
+            An episode needs 3 consecutive breaching samples. At the 5 s default, a spike must last about 15 s.
+            Use <code>--interval-ms 1000</code> when you want to demonstrate a short load.
+          </p>
+        </details>
+        <details>
+          <summary>Why is the top-processes panel off by default?</summary>
+          <p>
+            Process names and PIDs are visible to anyone who can reach the API. Process data is opt-in, so the
+            default exposes only aggregate host metrics. Start with <code>--processes</code> when you want it.
+            Command lines and usernames are never collected.
+          </p>
+        </details>
+        <details>
+          <summary>Which platforms are supported?</summary>
+          <p>
+            Windows 10/11 (x86-64) is the primary and tested platform. Linux (x86-64) is supported and uses the
+            same code with <code>/proc</code> backends. macOS is best effort; disk I/O is unavailable by platform
+            limitation and is shown as unavailable.
+          </p>
+        </details>
+        <details>
+          <summary>Where did the old Swagger page go?</summary>
+          <p>
+            The generated Swagger UI now lives at <code>/api/docs</code>. The path <code>/docs</code> serves
+            this hand-written documentation page. The OpenAPI schema is still at <code>/openapi.json</code>.
+          </p>
+        </details>
+      </section>
+    </main>
+  </div>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <div class="footer-brand">
+        <img src="/static/logo.svg" width="320" height="64" alt="resmon — System Resource Monitor">
+        <p>
+          A local, self-hosted monitor for one machine. CPU, memory, disk, network and kernel activity with
+          explainable anomaly episodes and a read-only API.
+        </p>
+      </div>
+      <div class="footer-col">
+        <h4>Explore</h4>
+        <a href="/">Overview</a>
+        <a href="/dashboard">Live dashboard</a>
+        <a href="/docs">Documentation</a>
+        <a href="/docs#api">API reference</a>
+      </div>
+      <div class="footer-col">
+        <h4>On this page</h4>
+        <a href="#getting-started">Getting started</a>
+        <a href="#configuration">Configuration</a>
+        <a href="#anomaly">Anomaly detection</a>
+        <a href="#deploy">Public deployment</a>
+      </div>
+      <div class="footer-col">
+        <h4>More</h4>
+        <a href="/api/docs">Swagger UI</a>
+        <a href="/openapi.json">OpenAPI schema</a>
+        <a href="/api/v1/health">Health endpoint</a>
+        <a href="#troubleshooting">Troubleshooting</a>
+      </div>
+    </div>
+    <div class="footer-bottom">
+      <span>MIT License · © 2026 Alok Raj and Ansh Shukla</span>
+      <span>Built with Python · Runs locally · No telemetry leaves your machine</span>
+    </div>
+  </footer>
+
+  <script src="/static/site.js" defer></script>
+</body>
+</html>
