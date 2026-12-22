@@ -19,7 +19,7 @@ import json
 import logging
 import sys
 from collections.abc import Callable, Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 from resmon import __version__
@@ -606,6 +606,64 @@ def cmd_watch(args: argparse.Namespace, config: Config, *, write_err: Callable[[
     )
 
 
+def cmd_host(args: argparse.Namespace, config: Config, *, write: Callable[[str], None],
+             write_err: Callable[[str], None], clock: object | None = None) -> int:
+    """v2 Phase 10: manage agent hosts on this server. The token is printed once, by ``add``.
+
+    Exit codes: 0 ok; 1 storage error; 2 invalid id or name, duplicate, or unknown host.
+    """
+    import sqlite3
+
+    from resmon.hosts import HostError, HostRegistry, UnknownHost
+    from resmon.storage import repository
+    from resmon.storage.db import StorageUnavailable, connect_readonly
+
+    now = clock.wall_ms() if clock is not None else SystemClock().wall_ms()  # type: ignore[attr-defined]
+    registry = HostRegistry(config.server.hosts_dir, config.storage.path)
+    try:
+        if args.host_command == "add":
+            host, token = registry.add(args.id, args.name, now_ms=now)
+            write(f"added host {host.id} ({host.name}); database {host.db_path}")
+            write("")
+            write(f"  token: {token}")
+            write("")
+            write("Store this token on the agent now. It is not shown again; to replace it, "
+                  "remove and add the host.")
+            return 0
+        if args.host_command == "remove":
+            retired = registry.remove(args.id, now_ms=now)
+            write(f"removed host {args.id}; its token no longer works")
+            if retired is not None:
+                write(f"database kept as {retired}")
+            return 0
+        write(f"{'ID':<20} {'NAME':<24} {'SAMPLES':>9}  {'NEWEST SAMPLE (UTC)':<20} DATABASE")
+        for host in registry.all_hosts():
+            samples: int | str = "-"
+            newest = "-"
+            try:
+                con = connect_readonly(host.db_path)
+                try:
+                    samples = repository.count_samples(con)
+                    last = repository.last_sample_ts(con)
+                finally:
+                    con.close()
+                if last is not None:
+                    newest = datetime.fromtimestamp(last / 1000, UTC).strftime("%Y-%m-%d %H:%M:%S")
+            except (StorageUnavailable, sqlite3.Error):
+                samples = "n/a"
+            write(f"{host.id:<20} {host.name[:24]:<24} {samples!s:>9}  {newest:<20} {host.db_path}")
+        return 0
+    except HostError as exc:
+        write_err(f"error: {exc}")
+        return 2
+    except UnknownHost:
+        write_err(f"error: unknown host {args.id!r} (see 'resmon host list')")
+        return 2
+    except (OSError, sqlite3.Error) as exc:
+        write_err(f"error: host registry in {config.server.hosts_dir}: {exc}")
+        return 1
+
+
 def cmd_calibrate(args: argparse.Namespace, config: Config, *, write: Callable[[str], None],
                   write_err: Callable[[str], None]) -> int:
     """Suggest thresholds from recorded normal use, with replayed evidence (ANOMALY §9 step 7)."""
@@ -750,6 +808,15 @@ def build_parser() -> argparse.ArgumentParser:
     watch_p.add_argument("--no-color", action="store_true",
                          help="no colour (NO_COLOR also works); the screen is still cleared")
 
+    host_p = sub.add_parser("host", help="manage agent hosts that send data to this server")
+    host_sub = host_p.add_subparsers(dest="host_command", required=True)
+    host_add = host_sub.add_parser("add", help="register a host and print its token once")
+    host_add.add_argument("id", help="lowercase letters, digits and '-', up to 32 characters")
+    host_add.add_argument("--name", help="display name (default: the id)")
+    host_sub.add_parser("list", help="every host with sample count and newest sample")
+    host_rm = host_sub.add_parser("remove", help="revoke a host's token; its database is kept")
+    host_rm.add_argument("id")
+
     db = sub.add_parser("db", help="database maintenance")
     db_sub = db.add_subparsers(dest="db_command", required=True)
     db_sub.add_parser("init", help="create or migrate the schema")
@@ -817,6 +884,8 @@ def main(
                          source=source)
     if args.command == "db":
         return cmd_db(args, config, write=write, write_err=write_err)
+    if args.command == "host":
+        return cmd_host(args, config, write=write, write_err=write_err, clock=clock)
     if args.command == "calibrate":
         return cmd_calibrate(args, config, write=write, write_err=write_err)
     if args.command == "report":

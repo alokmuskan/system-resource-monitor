@@ -34,12 +34,15 @@ from resmon.api.auth import (
 from resmon.api.demo import DemoData
 from resmon.api.metrics import router as metrics_router
 from resmon.api.metrics import token_from_env
+from resmon.api.multihost import INGEST_PATH
+from resmon.api.multihost import router as multihost_router
 from resmon.api.routes import ApiError, router
 from resmon.collector.breakdowns import BreakdownMonitor
 from resmon.collector.container import ContainerState
 from resmon.collector.processes import ProcessMonitor
 from resmon.collector.runner import CollectorStatus, host_facts
 from resmon.config import Config
+from resmon.hosts import HostRegistry
 from resmon.thresholds import ThresholdManager
 
 log = logging.getLogger("resmon.api")
@@ -122,6 +125,7 @@ def create_app(
     metrics_token: str | None = None,
     breakdowns: BreakdownMonitor | None = None,
     container: ContainerState | None = None,
+    hosts: HostRegistry | None = None,
 ) -> FastAPI:
     config = config or Config()
     auth = auth if auth is not None else AuthManager.from_env()
@@ -168,6 +172,10 @@ def create_app(
     app.state.system = {**system_facts(config), "processes_enabled": processes is not None}
     # v2 Phase 9: live, because a cgroup read failure can switch a metric back to the host view.
     app.state.container = container
+    # v2 Phase 10: registered agent hosts, one database each; "local" is config.storage.path.
+    app.state.hosts = hosts if hosts is not None else HostRegistry(config.server.hosts_dir,
+                                                                   config.storage.path)
+    app.state.host_pruned_at = {}
 
     @app.exception_handler(ApiError)
     async def _api_error(_: Request, exc: ApiError) -> JSONResponse:
@@ -199,7 +207,9 @@ def create_app(
         path = request.url.path
         mode = request_mode(request)
         if path == "/api/v1" or path.startswith("/api/v1/"):
-            if path in ("/api/v1/auth/session", "/api/v1/auth/login", "/api/v1/health"):
+            if path in ("/api/v1/auth/session", "/api/v1/auth/login", "/api/v1/health",
+                        INGEST_PATH):
+                # /ingest authenticates agents with a host token in the route itself.
                 return await call_next(request)
             if path.startswith("/api/v1/alerts") and mode != "owner":
                 return error_response(401, "unauthorized", "login required")
@@ -231,6 +241,7 @@ def create_app(
 
     app.add_middleware(GZipMiddleware, minimum_size=500)
     app.include_router(router)
+    app.include_router(multihost_router)
     app.include_router(metrics_router)
 
     assets = Path(static_dir) if static_dir else STATIC_DIR

@@ -72,10 +72,14 @@ by the contract test T-API-09, which asserts the presence and required fields of
 | 23 | GET | `/api/v1/interfaces` | Live send/receive rate per network adapter (§4.13; not stored) | every P-04 |
 | 24 | GET | `/api/v1/forecast` | Linear disk-space trend and fill-up estimate for the monitored path (§4.14) | every 60 s |
 | 25 | GET | `/api/v1/report` | Standalone HTML report download for a window or range (§4.15) | on click |
+| 26 | POST | `/api/v1/ingest` | Agent batch upload with a host token (§4.16) | never; agents only |
+| 27 | GET | `/api/v1/hosts` | Hosts with freshness, sample count and size (§4.16) | at load |
+| 28 | POST | `/api/v1/hosts` | Register a host; returns its token once (§4.16) | on Add host |
+| 29 | DELETE | `/api/v1/hosts/{id}` | Revoke a host and retire its database file (§4.16) | on Remove |
 
 Deliberately absent: other mutation endpoints (pause/resume is OE-06), history delete endpoints (pruning is a CLI/ops
 concern), per-process endpoints (OE-01), and export endpoints (OE-02) when not enabled. Mutations exist only for
-owner login/logout, alert test, alarm mute, and the threshold override.
+owner login/logout, alert test, alarm mute, the threshold override, host management and agent ingestion.
 
 ---
 
@@ -857,6 +861,81 @@ renders the same bytes for the same database, range and clock.
 
 `locked` → `401`. `demo` → a sample report from the demo database with fictional host facts and default
 thresholds; the real host never appears.
+
+---
+
+### 4.16 Multiple hosts: `?host=`, `/api/v1/hosts` and `POST /api/v1/ingest` (v2 Phase 10)
+
+**`?host=<id>` on read routes.** `/health`, `/system`, `/samples/latest`, `/samples`, `/events`, `/events/{id}`,
+`/summary`, `/cores`, `/forecast`, `/report` and `/export` accept an optional `host`. Absent or `local` means this
+server's own database, so every v1 client keeps working unchanged. An unknown id is `404 not_found`. Demo guests
+can only see the sample host; any other id is 404 for them, so real host ids are never revealed.
+
+| Route with `host=<agent>` | Behaviour |
+|---|---|
+| `/samples*`, `/events*`, `/summary`, `/cores`, `/forecast`, `/export` | Read that host's database. `/samples` buckets by the agent's interval. |
+| `/report` | Built from that host's database: host facts from its collector runs, thresholds as reported. |
+| `/system` | The facts the agent reported, plus `host_id`; `404` until the first report. `processes_enabled` is false. |
+| `/health` | `host: {id, kind: "agent"}`; collector state from the age of the newest ingested sample (stalled after 3 intervals); thresholds as reported. |
+| `/volumes`, `/interfaces` | `state: "not_collecting"`, empty lists (live breakdowns are local only). |
+| `/processes` | `404` (process data is local only). |
+| `/thresholds*`, `/alerts*` | `400 invalid_parameter`: the editor and alert delivery act on this server only. |
+
+**`GET /api/v1/hosts`** (owner in auth mode; open in local mode; demo: one fictional host).
+
+```json
+{"hosts": [
+  {"id": "local", "name": "local", "kind": "local", "created_at_ms": null, "last_seen_ms": null,
+   "last_sample_ts_ms": 1797913869325, "sample_count": 120960, "interval_ms": 5000,
+   "db_size_bytes": 31457280, "status": "ok"},
+  {"id": "lab-pi", "name": "Lab Pi", "kind": "agent", "created_at_ms": 1797913500000,
+   "last_seen_ms": 1797913870001, "last_sample_ts_ms": 1797913869325, "sample_count": 60,
+   "interval_ms": 5000, "db_size_bytes": 98304, "status": "ok", "reported_host": "lab-pi.lan"}
+]}
+```
+
+`status`: `ok` (newest sample within 3 intervals, at least 5 s), `stale`, `waiting` (no samples yet) or
+`unavailable` (database unreadable). Tokens and hashes are never returned.
+
+**`POST /api/v1/hosts`** body `{"id": "lab-pi", "name": "Lab Pi"}` (name optional, 1–64 printable characters).
+`id`: 1–32 of `a-z 0-9 -`, starting with a letter or digit, not `local`. `201` returns `{"host": {...}, "token":
+"rmh_...", "note": ...}`. **The token is in this response only.** `409 conflict` for a duplicate id (or an existing
+file with that name), `422` for an invalid id or name. Owner session plus `X-Resmon-CSRF` with auth on; with auth
+off, only loopback clients (`403` otherwise; use `resmon host add` on the server).
+
+**`DELETE /api/v1/hosts/{id}`** revokes the token at once and renames the database `<id>.db.removed-<UTC stamp>`
+(its `-wal`/`-shm` too). Nothing is deleted. `400` for `local`, `404` for an unknown id, `409` if the file is busy.
+Same access rule as `POST`.
+
+**`POST /api/v1/ingest`** — `Authorization: Bearer <host token>` is always required, even with owner login off;
+the route is exempt from the owner/CSRF gate because the token is the credential. Body (JSON, at most 4 MiB):
+
+| Field | Limits |
+|---|---|
+| `host_id` | Must equal the token's host, else `403`. |
+| `samples` | ≤ 2000 `Sample` objects (§3.1 fields). `ts_ms` from 2000-01-01 to now + 5 min, unique within the batch; `interval_ms` 1 ms–1 h; percentages 0–100; byte counts whole numbers ≥ 0; rates finite ≥ 0; `cpu_per_core` ≤ 1024 values; `availability` ≤ 16 short entries. |
+| `events` | ≤ 500 `Event` objects (§3.3): known `rule`/`metric`/`severity`; `end_reason` exactly when `ended_at_ms` is set, and not before `started_at_ms`; `detail` ≤ 8 KiB. |
+| `runs` | ≤ 20 collector runs (`started_at_ms`, `host`, `platform`, versions, `sample_interval_ms`, optional `ended_at_ms`/`exit_reason`). |
+| `system` | Optional object ≤ 32 KiB, shown by `/system?host=`. |
+| `thresholds` | Optional editable threshold values (§4.11 keys), validated like the editor; shown in `/health` and reports. |
+
+The first invalid field rejects the whole batch with `422 invalid_payload` and `details.path` (for example
+`samples[3].cpu_percent`); nothing is written. A valid batch is written in one transaction:
+
+- samples already stored for that `ts_ms` count as `duplicates` and are not changed;
+- events are matched on `(rule, metric, started_at_ms)`: new ones are inserted, open ones updated, closed ones
+  final; a new open episode closes an older open one for the same rule and metric (`shutdown_unknown`);
+- runs are matched on `started_at_ms`.
+
+```json
+{"host_id": "lab-pi", "accepted": 60, "duplicates": 0, "events_inserted": 0, "events_updated": 0,
+ "events_unchanged": 0, "last_ts_ms": 1797913869325}
+```
+
+`last_ts_ms` is the newest stored sample, so an agent can resume after an outage. Errors: `401` (missing, unknown
+or revoked token, with `WWW-Authenticate: Bearer`), `400 invalid_json`, `413 payload_too_large`, `422`, and `503
+storage_unavailable` (retry). Host databases follow the server's retention, pruned at most once per
+`storage.prune_interval_s` during ingestion.
 
 ---
 

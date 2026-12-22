@@ -29,6 +29,7 @@ ENV_OVERRIDES: dict[str, tuple[str, ...]] = {
     "RESMON_PUBLIC_DEMO": ("api", "public_demo"),
     "RESMON_LOG_LEVEL": ("logging", "level"),
     "RESMON_CONTAINER_MODE": ("collector", "container_mode"),
+    "RESMON_HOSTS_DIR": ("server", "hosts_dir"),
 }
 
 LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
@@ -181,6 +182,13 @@ class ForecastConfig:
 
 
 @dataclass(frozen=True)
+class ServerConfig:
+    """v2 Phase 10: one SQLite database per remote host, plus the host registry, live here."""
+
+    hosts_dir: str = "data/hosts"
+
+
+@dataclass(frozen=True)
 class LoggingConfig:
     path: str = "logs/resmon.log"  # P-30
     level: str = "INFO"
@@ -195,6 +203,7 @@ class Config:
     alerts: AlertsConfig = field(default_factory=AlertsConfig)
     metrics: MetricsConfig = field(default_factory=MetricsConfig)
     forecast: ForecastConfig = field(default_factory=ForecastConfig)
+    server: ServerConfig = field(default_factory=ServerConfig)
     logging: LoggingConfig = field(default_factory=LoggingConfig)
 
     @property
@@ -438,6 +447,8 @@ def validate(config: Config) -> None:
         raise ConfigError(
             f"forecast.min_span_hours must be greater than 0, got {config.forecast.min_span_hours}"
         )
+    if not config.server.hosts_dir.strip():
+        raise ConfigError("server.hosts_dir must not be empty")
 
 
 def fields_of_retention(config: Config) -> list[tuple[str, int]]:

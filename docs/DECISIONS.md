@@ -1037,6 +1037,35 @@ containers are covered by fake-tree tests only.
 
 ---
 
+## D-044 — Multi-host: one SQLite file per host, hashed host tokens, idempotent batches
+
+**Date.** 2026-12-22 · **Status.** Accepted
+
+**Context.** v2 Phase 10 (server side). Several machines must report to one dashboard without changing the
+`samples` table and without breaking single-host installs. Agents retry after outages, so the same batch can arrive
+more than once.
+
+**Decision.** The server's own database stays the host `local`. Each agent host gets its own SQLite file with the
+normal schema in `server.hosts_dir`, listed in a small `registry.db` (id, name, SHA-256 of the token, created,
+last seen, file name). Every existing repository query then works per host by choosing the file, so `?host=` is a
+connection choice, not a schema change, and one busy host cannot lock another. Host tokens are random
+(`rmh_` + 32 bytes), shown once, stored only as a hash and compared in constant time; `POST /api/v1/ingest` always
+requires one, even with owner login off, and is exempt from the owner/CSRF gate because the token is the
+credential. A batch is validated in full before one transaction writes it: samples are deduplicated by `ts_ms`,
+events upserted by `(rule, metric, started_at_ms)` and runs by `started_at_ms`, so replays are harmless. Removing a
+host revokes the token and renames its file `*.removed-<UTC stamp>`; nothing is deleted. Host management over HTTP
+needs an owner session plus CSRF, or a loopback client when login is off, because a token grants write access.
+
+**Consequences.** (+) v1 single-host behaviour, schema and tests are unchanged. (+) A host's data can be copied,
+inspected or deleted as one file. (−) There is no cross-host query (each chart shows one host). (−) Agents' own
+thresholds and system facts are shown as reported, not edited centrally; the threshold editor, alerts, processes and
+live breakdowns stay local-only. (−) Plain HTTP would expose tokens and data; agents must use HTTPS off the LAN.
+
+**Related.** `ROADMAP_V2.md` Phase 10, `API_SPECIFICATION.md` §4.16, `DATABASE_DESIGN.md` §12,
+`PROJECT_SPECIFICATION.md` §6.11, D-021 (owner auth).
+
+---
+
 ## Open decisions (none remaining)
 
 All six items raised during the documentation phase are now closed. `PROJECT_SPECIFICATION.md` §13 keeps the

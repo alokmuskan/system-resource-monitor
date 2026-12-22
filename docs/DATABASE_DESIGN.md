@@ -587,3 +587,42 @@ and NFR-06 are updated together; the number is not quietly dropped.
 | ORM (SQLAlchemy) + Alembic | Hides exactly the SQL the report needs to show; adds two dependencies and a configuration layer for 3 tables |
 | Separate `metrics_meta` table per sample | The availability reason is per-run/per-transition, not per-row; it would multiply storage for information the health endpoint already provides |
 | Storing `mem_percent` | Violates the single-source-of-truth rule (specification §7); two numbers must never be able to disagree |
+| A `host_id` column in `samples` (multi-host, v2 Phase 10) | Changes the primary key and every query, index and migration; one file per host gives the same isolation with none of that (§12) |
+
+## 12. Multiple hosts (v2 Phase 10)
+
+The schema above is unchanged. Each host has its **own database file** with exactly this schema:
+
+| File | Contents |
+|---|---|
+| `storage.path` (default `data/resmon.db`) | Host `local`: this server's own collector, alerts, threshold override |
+| `<server.hosts_dir>/<id>.db` | One agent host: its ingested samples, events, collector runs, and two `app_settings` rows: `agent_system` (reported facts) and `thresholds` (reported effective values) |
+| `<server.hosts_dir>/registry.db` | The host list (below). Not a monitoring database; never opened by the collector |
+
+```sql
+CREATE TABLE IF NOT EXISTS hosts (
+    id            TEXT    PRIMARY KEY,          -- ^[a-z0-9][a-z0-9-]{0,31}$, never 'local'
+    name          TEXT    NOT NULL,             -- display name, 1-64 printable characters
+    token_hash    TEXT    NOT NULL UNIQUE,      -- SHA-256 hex of the token; the token is never stored
+    created_at_ms INTEGER NOT NULL,
+    last_seen_ms  INTEGER,                      -- last accepted batch
+    db_file       TEXT    NOT NULL              -- file name inside hosts_dir
+)
+```
+
+**Why one file per host.** Because `samples.ts_ms` stays the primary key, the key is effectively `(host, ts_ms)`
+and every query in §6 runs unchanged on the chosen file. A busy host cannot hold a write lock over another,
+a host can be copied or archived as one file, and single-host installs never create `hosts_dir` at all.
+
+**Ingestion writes** (`repository.ingest_batch`, one transaction per batch):
+
+| Table | Match key | On replay |
+|---|---|---|
+| `samples` | `ts_ms` | Counted as a duplicate; the stored row is not changed |
+| `anomaly_events` | `(rule, metric, started_at_ms)` | Open rows take the newer peak, severity, count and end; closed rows are final. A new open episode closes an older open one for the same `(rule, metric)` with `shutdown_unknown`, so `uq_events_open` holds |
+| `collector_runs` | `started_at_ms` | Inserted once; an open run is closed when the agent reports its end |
+| `app_settings` | `key` | Replaced (`agent_system`, `thresholds`) |
+
+**Retention.** Ingestion prunes a host database with the server's `storage.retention_days` at most once per
+`storage.prune_interval_s` per host. **Removal** renames `<id>.db` (and `-wal`/`-shm`) to
+`<id>.db.removed-<UTC stamp>`; deleting it is a manual step.

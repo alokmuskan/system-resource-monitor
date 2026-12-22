@@ -97,6 +97,9 @@ enabled = false              # v2 Phase 4: Prometheus GET /metrics; token from R
 min_samples = 12             # fewest valid disk-space readings before a trend is fitted (>= 2)
 min_span_hours = 1.0         # shortest time between first and last reading used (> 0)
 
+[server]                     # v2 Phase 10: agent hosts reporting to this server (resmon host add)
+hosts_dir = "data/hosts"     # registry.db + one database per agent host; unused until a host is added
+
 [logging]
 path = "logs/resmon.log"      # P-30
 level = "INFO"

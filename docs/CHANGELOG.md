@@ -10,6 +10,35 @@ labelled explicitly, because a version number that implies working software when
 
 ## [Unreleased]
 
+### Added — v2 Phase 10 Part A: multi-host server (registry, ingest, host-scoped reads)
+
+- **Hosts:** `resmon/hosts.py` keeps a registry in `<server.hosts_dir>/registry.db`. Each agent host has its own
+  SQLite database with the normal schema; this server's database is the host `local`. Host tokens (`rmh_` + 32
+  random bytes) are shown once, stored only as SHA-256 hashes, compared in constant time and never logged.
+  Removing a host revokes its token and renames its database `<id>.db.removed-<UTC stamp>` (never deleted).
+- **Ingest:** `POST /api/v1/ingest` needs `Authorization: Bearer <host token>` even with login off and skips the
+  owner/CSRF gate. Batches (≤ 4 MiB, ≤ 2000 samples, 500 events, 20 runs, optional system facts and thresholds)
+  are validated in full (`resmon/ingest.py`; the first bad field is returned as `details.path`) and written in one
+  transaction by `repository.ingest_batch`: samples deduplicated by `ts_ms`, events upserted by
+  `(rule, metric, started_at_ms)`, runs by `started_at_ms`. Returns accepted/duplicate counts and `last_ts_ms`.
+  Host databases follow the server's retention.
+- **Host API:** `GET /api/v1/hosts` (status, newest sample, count, size; demo guests see only the sample host),
+  `POST /api/v1/hosts` (token returned once), `DELETE /api/v1/hosts/{id}`. Owner + CSRF with login on; loopback
+  clients only with login off.
+- **`?host=`:** every read route accepts it (default `local`; unknown → 404; demo guests cannot see real ids).
+  `/system` and `/health` show what the agent reported; `/samples` and reports use the agent's interval. The
+  threshold editor and alerts are local-only (400); processes (404) and live breakdowns (`not_collecting`) too.
+- **CLI:** `resmon host add ID [--name NAME]`, `resmon host list`, `resmon host remove ID`.
+- **Config:** `[server] hosts_dir = "data/hosts"`, env `RESMON_HOSTS_DIR`. Nothing is created until a host is
+  added; the `samples` schema and single-host behaviour are unchanged.
+- **Docs:** API §4.16, DATABASE_DESIGN §12, PROJECT §6.11, DEPLOYMENT (hosts, HTTPS for agents, layout, security),
+  README, docs page, config example, ROADMAP (split + note), D-044.
+- **Tests:** `tests/test_multihost.py` adds 32 tests: registry (hash-only storage, id rules, duplicates, existing
+  files, removal), ingest (idempotent replay, event close, stale open episode, token missing/wrong/revoked/other
+  host, auth-on gate exemption, 10 invalid-sample cases, bad events, batch and body limits), `?host=` on every read
+  route with isolation and 404s, `/hosts` in open/loopback, remote, owner + CSRF and demo modes, and the CLI.
+  Full suite: 333 passed; `ruff check .` clean.
+
 ### Added — v2 Phase 9: container-aware metrics from Linux cgroups
 
 - **Collector:** `resmon/collector/container.py` reads cgroup v2 (`cpu.max`, `cpu.stat`, `memory.max`,

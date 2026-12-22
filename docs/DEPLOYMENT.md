@@ -187,6 +187,9 @@ use_tls = true               # STARTTLS (port 465 uses implicit TLS)
 [metrics]
 enabled = false              # v2 Phase 4: Prometheus GET /metrics; token from RESMON_METRICS_TOKEN (secret)
 
+[server]
+hosts_dir = "data/hosts"     # v2 Phase 10: host registry + one database per agent host
+
 [logging]
 path = "logs/resmon.log"      # P-30
 level = "INFO"
@@ -201,6 +204,7 @@ level = "INFO"
 | `RESMON_PORT` | `api.port` | Port already in use |
 | `RESMON_PUBLIC_DEMO` | `api.public_demo` | `sample` serves fixed sample data to logged-out visitors; needs a password |
 | `RESMON_LOG_LEVEL` | `logging.level` | `DEBUG` while diagnosing a platform issue |
+| `RESMON_HOSTS_DIR` | `server.hosts_dir` | Keep agent host databases on another drive |
 | `RESMON_AUTH_PASSWORD` | (environment-only secret) | Enable owner login. Minimum 8 characters. Unset = auth off |
 | `RESMON_SESSION_SECRET` | (environment-only secret) | Sign sessions. Minimum 32 characters when auth is on; unset = random per process |
 | `RESMON_ALERT_WEBHOOK_URL` | (environment-only secret) | Webhook URL for `[alerts.webhook]`. The whole URL is secret because it can contain a token |
@@ -234,6 +238,33 @@ python -m resmon run --host 0.0.0.0 --port 8000
   owner view reports CPU and memory against the instance's cgroup limits once Phase 9 is deployed; check
   `/api/v1/system` → `container` as owner after a deploy. Set `RESMON_CONTAINER_MODE=off` for the shared host view.
   Demo guests always see fictional sample facts.
+
+#### Several hosts on one server (v2 Phase 10, server side)
+
+A single-host install needs nothing here: `server.hosts_dir` is not created until a host is added. To accept data
+from another machine, register it on the server:
+
+```powershell
+python -m resmon host add lab-pi --name "Lab Pi"   # prints the host token ONCE
+python -m resmon host list                         # id, name, sample count, newest sample, database
+python -m resmon host remove lab-pi                # revokes the token; keeps data/hosts/lab-pi.db.removed-<stamp>
+```
+
+The same actions exist as `GET/POST/DELETE /api/v1/hosts` (owner + CSRF when login is on; loopback clients only
+when it is off). Agents send batches to `POST /api/v1/ingest` with `Authorization: Bearer <token>`; the dashboard
+and API read them with `?host=lab-pi` (`API_SPECIFICATION.md` §4.16).
+
+- **Use HTTPS for agents.** The token and the telemetry travel in each request. Put the server behind a
+  TLS-terminating proxy (Caddy, nginx, Render) or keep agents on a trusted LAN or VPN. Never send tokens over plain
+  HTTP on the internet.
+- **Treat the token as a secret.** Copy it into the agent's environment or a file ignored by git; do not paste it
+  into `config.toml`, tickets or chat. The server keeps only a SHA-256 hash, so a lost token cannot be recovered:
+  remove the host and add it again.
+- **Storage.** Each host has its own SQLite file in `hosts_dir`, sized like a local database (§5.3), pruned with
+  the server's retention while that host sends data. `resmon host list` shows per-host sample counts and
+  `/api/v1/hosts` per-host file sizes.
+- **Clocks.** Each host's timeline uses its own clock; samples more than 5 minutes in the future are rejected. Keep
+  hosts on NTP.
 
 #### Alert delivery (webhook and email, v2 Phase 2)
 
@@ -432,6 +463,7 @@ system-resource-monitor/
 │   ├── resmon.db            # primary database (P-02)
 │   ├── resmon.db-wal        # WAL (transient; part of DB state)
 │   ├── resmon.db-shm        # shared-memory index (transient)
+│   ├── hosts/               # v2 Phase 10, only after `resmon host add`: registry.db + <id>.db per agent
 │   └── backups/             # pre-migration copies (created as needed)
 ├── logs/
 │   └── resmon.log           # rotating, 5 x 2 MiB (P-30)
@@ -569,6 +601,7 @@ disk, so it cannot read that SQLite file. On Render, download a report from the 
 | Outbound traffic | None at runtime by default (NFR-10, V2-D06); the overview, dashboard and static `/docs` pages load no external assets. When alert delivery is enabled, the dispatcher and the test endpoint send only to the configured webhook or SMTP host with timeouts. `/api/docs` loads Swagger UI assets from a CDN — it is separate from the static documentation page; set `api.docs_enabled = false` for a strictly offline session, or use `/openapi.json` instead (`API_SPECIFICATION.md` §1) |
 | Privileges | None required; the tool never modifies system settings (RC-12) |
 | Process data | Opt-in (OE-01): `--processes` or `api.expose_processes = true`. Only process **name, PID, CPU and RSS** are collected; command lines, usernames and paths are never read, so the exposure is what Task Manager shows any local user. Public demo guests get fictional `demo-*` process rows only |
+| Agent hosts (v2 Phase 10) | `POST /api/v1/ingest` always needs a host token, even with login off. Tokens are random, shown once, stored as SHA-256 hashes, compared in constant time and never logged. Host management needs owner + CSRF, or a loopback client with login off. Use HTTPS for remote agents |
 | CSRF and login limits | State-changing requests from an owner session require `X-Resmon-CSRF`; login allows 10 failed attempts per client per minute, then `429` with `Retry-After`. Sessions expire after 7 days |
 
 ---

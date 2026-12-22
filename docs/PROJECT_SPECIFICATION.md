@@ -440,6 +440,19 @@ keeps or switches that metric to the host value with one warning. `/api/v1/syste
 `/api/v1/health` a summary. Rows from host and container mode are not comparable; use a fresh database when the
 mode changes. Formulas and guards: `RESOURCE_COLLECTION.md` §2.8.
 
+### 6.11 v2 Phase 10 multiple hosts (server side)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `server.hosts_dir` | `"data/hosts"` | Directory for `registry.db` and one database per agent host (env `RESMON_HOSTS_DIR`) |
+
+The server's own database is the host `local`. `resmon host add|list|remove` (or the `/api/v1/hosts` routes)
+registers a host and prints its token once; only a SHA-256 hash is stored. Agents upload batches to
+`POST /api/v1/ingest` with that token; every read route takes `?host=`. Removing a host revokes its token and keeps
+its database renamed. Agent data follows this server's retention. Threshold editing, alert delivery, processes and
+live breakdowns stay local-only. Use HTTPS for agents outside a trusted LAN. Details: `API_SPECIFICATION.md` §4.16,
+`DATABASE_DESIGN.md` §12, D-044.
+
 ## 7. Units, timestamps, and data conventions
 
 These conventions are mandatory in the database, the API, and the UI. Mismatches between them are a

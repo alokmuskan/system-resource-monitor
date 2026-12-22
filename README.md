@@ -188,6 +188,19 @@ effort). The dashboard then shows `Container limit: 0.5 CPU · 512.0 MiB` under 
 per-core heatmap stay as the container sees them. Without limits, or with `RESMON_CONTAINER_MODE=off`, nothing
 changes. Use a fresh database if you switch between host and container mode.
 
+### Several hosts on one server (server side)
+
+The server can store data from other machines next to its own. Register each machine once:
+
+```powershell
+python -m resmon host add lab-pi --name "Lab Pi"   # prints the host token once; store it on that machine
+python -m resmon host list
+```
+
+Each host gets its own SQLite file under `data/hosts/`; nothing changes for a single machine. Batches arrive at
+`POST /api/v1/ingest` with the host token, and every read route takes `?host=lab-pi`. Use HTTPS for remote hosts.
+The `resmon agent` command and the dashboard host selector are the next step (Phase 10 Part B).
+
 ### Capacity forecast and HTML reports
 
 The **Capacity forecast** panel fits a straight line through the recorded used space of the monitored volume and
@@ -252,6 +265,7 @@ The dashboard has the same downloads under "Window statistics" for the selected 
 | `resmon watch [--refresh-ms MS] [--count N \| --once] [--no-color]` | Live readings in the terminal (read-only) |
 | `resmon report --last 24h [--out PATH] [--deliver webhook\|email]` | Standalone HTML report (read-only) |
 | `resmon calibrate [--window 30m] [--write PATH]` | Suggest thresholds from recorded normal use |
+| `resmon host add ID [--name NAME] / list / remove ID` | Register agent hosts on this server (token shown once) |
 | `resmon db init / stats / check / prune [--dry-run] [--vacuum]` | Inspect and maintain the database |
 | `resmon db export --last 1h [--format csv\|json] [--layout long\|wide] [--dataset samples\|events]` | Export a bounded range |
 

@@ -318,6 +318,7 @@ def make_config(tmp_path, **overrides: Any):
     cli = {
         "storage.path": str(tmp_path / "resmon.db"),
         "logging.path": str(tmp_path / "resmon.log"),
+        "server.hosts_dir": str(tmp_path / "hosts"),
         **overrides,
     }
     cfg, _ = load_config(tmp_path / "absent.toml", cli, environ={})

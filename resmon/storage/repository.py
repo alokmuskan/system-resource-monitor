@@ -59,42 +59,46 @@ def _round1(value: float | None) -> float | None:
 # --------------------------------------------------------------------------------------
 
 
+_SAMPLE_INSERT_SQL = """
+    INSERT INTO samples (
+        ts_ms, interval_ms, cpu_percent, mem_total_bytes, mem_used_bytes,
+        mem_available_bytes, swap_used_bytes, disk_read_bps, disk_write_bps,
+        disk_space_used_bytes, disk_space_total_bytes, net_sent_bps, net_recv_bps,
+        is_gap, availability_text, cpu_per_core, ctx_switches_ps, interrupts_ps,
+        soft_interrupts_ps, syscalls_ps, process_count)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+"""
+
+
+def _sample_params(reading: Reading) -> tuple[Any, ...]:
+    return (
+        reading.ts_ms,
+        reading.interval_ms,
+        reading.cpu_percent,
+        reading.mem_total_bytes,
+        reading.mem_used_bytes,
+        reading.mem_available_bytes,
+        reading.swap_used_bytes,
+        reading.disk_read_bps,
+        reading.disk_write_bps,
+        reading.disk_space_used_bytes,
+        reading.disk_space_total_bytes,
+        reading.net_sent_bps,
+        reading.net_recv_bps,
+        1 if reading.is_gap else 0,
+        json.dumps(dict(reading.availability), separators=(",", ":")),
+        encode_cores(reading.cpu_per_core),
+        reading.ctx_switches_ps,
+        reading.interrupts_ps,
+        reading.soft_interrupts_ps,
+        reading.syscalls_ps,
+        reading.process_count,
+    )
+
+
 def insert_sample(con: sqlite3.Connection, reading: Reading) -> None:
     """One row per tick (§5.1). A duplicate ``ts_ms`` raises ``IntegrityError`` (E-08)."""
-    con.execute(
-        """
-        INSERT INTO samples (
-            ts_ms, interval_ms, cpu_percent, mem_total_bytes, mem_used_bytes,
-            mem_available_bytes, swap_used_bytes, disk_read_bps, disk_write_bps,
-            disk_space_used_bytes, disk_space_total_bytes, net_sent_bps, net_recv_bps,
-            is_gap, availability_text, cpu_per_core, ctx_switches_ps, interrupts_ps,
-            soft_interrupts_ps, syscalls_ps, process_count)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (
-            reading.ts_ms,
-            reading.interval_ms,
-            reading.cpu_percent,
-            reading.mem_total_bytes,
-            reading.mem_used_bytes,
-            reading.mem_available_bytes,
-            reading.swap_used_bytes,
-            reading.disk_read_bps,
-            reading.disk_write_bps,
-            reading.disk_space_used_bytes,
-            reading.disk_space_total_bytes,
-            reading.net_sent_bps,
-            reading.net_recv_bps,
-            1 if reading.is_gap else 0,
-            json.dumps(dict(reading.availability), separators=(",", ":")),
-            encode_cores(reading.cpu_per_core),
-            reading.ctx_switches_ps,
-            reading.interrupts_ps,
-            reading.soft_interrupts_ps,
-            reading.syscalls_ps,
-            reading.process_count,
-        ),
-    )
+    con.execute(_SAMPLE_INSERT_SQL, _sample_params(reading))
 
 
 def _sample_from_row(row: tuple[Any, ...]) -> dict[str, Any]:
@@ -588,6 +592,123 @@ def run_facts_before(con: sqlite3.Connection, to_ms: int) -> dict[str, Any] | No
     keys = ("host", "platform", "python_version", "psutil_version", "app_version",
             "sample_interval_ms")
     return dict(zip(keys, row, strict=True))
+
+
+# --------------------------------------------------------------------------------------
+# Multi-host ingestion (v2 Phase 10)
+# --------------------------------------------------------------------------------------
+
+
+def _upsert_setting(con: sqlite3.Connection, key: str, value: str, now_ms: int) -> None:
+    con.execute(
+        "INSERT INTO app_settings (key, value, updated_at_ms) VALUES (?, ?, ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at_ms = excluded.updated_at_ms",
+        (key, value, now_ms))
+
+
+def _upsert_event(con: sqlite3.Connection, event: dict[str, Any]) -> str:
+    """``inserted``, ``updated`` or ``unchanged``. A closed episode is final: replays change nothing."""
+    key = (event["rule"], event["metric"], event["started_at_ms"])
+    row = con.execute(
+        "SELECT id, ended_at_ms, severity, peak_value, sample_count FROM anomaly_events "
+        "WHERE rule = ? AND metric = ? AND started_at_ms = ?", key).fetchone()
+    detail = encode_detail(event["detail"])
+    closing = event["ended_at_ms"] is not None
+    if row is None:
+        if not closing:
+            # At most one open episode per (rule, metric): an older one the agent never closed here
+            # (its close was pruned or lost) ends where the new one starts.
+            con.execute(
+                "UPDATE anomaly_events SET ended_at_ms = MAX(?, started_at_ms), "
+                "end_reason = 'shutdown_unknown' WHERE rule = ? AND metric = ? "
+                "AND ended_at_ms IS NULL AND started_at_ms < ?",
+                (event["started_at_ms"], event["rule"], event["metric"], event["started_at_ms"]))
+            newer_open = con.execute(
+                "SELECT 1 FROM anomaly_events WHERE rule = ? AND metric = ? AND ended_at_ms IS NULL",
+                (event["rule"], event["metric"])).fetchone()
+            if newer_open:
+                return "unchanged"  # a stale open from before a newer episode: nothing to record
+        con.execute(
+            "INSERT INTO anomaly_events (rule, metric, severity, started_at_ms, ended_at_ms, "
+            "peak_value, threshold_value, sample_count, end_reason, detail) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (*key[:2], event["severity"], event["started_at_ms"], event["ended_at_ms"],
+             event["peak_value"], event["threshold_value"], event["sample_count"],
+             event["end_reason"], detail))
+        return "inserted"
+    event_id, stored_end, severity, peak, count = row
+    if stored_end is not None:
+        return "unchanged"
+    if closing:
+        con.execute(
+            "UPDATE anomaly_events SET ended_at_ms = MAX(?, started_at_ms), end_reason = ?, "
+            "severity = ?, peak_value = ?, sample_count = ?, detail = ? WHERE id = ?",
+            (event["ended_at_ms"], event["end_reason"], event["severity"], event["peak_value"],
+             event["sample_count"], detail, event_id))
+        return "updated"
+    if (severity, peak, count) == (event["severity"], event["peak_value"], event["sample_count"]):
+        return "unchanged"
+    con.execute("UPDATE anomaly_events SET severity = ?, peak_value = ?, sample_count = ?, "
+                "detail = ? WHERE id = ?",
+                (event["severity"], event["peak_value"], event["sample_count"], detail, event_id))
+    return "updated"
+
+
+def _upsert_run(con: sqlite3.Connection, run: dict[str, Any]) -> None:
+    row = con.execute("SELECT id, ended_at_ms FROM collector_runs WHERE started_at_ms = ?",
+                      (run["started_at_ms"],)).fetchone()
+    if row is None:
+        con.execute(
+            "INSERT INTO collector_runs (started_at_ms, ended_at_ms, host, platform, python_version, "
+            "psutil_version, app_version, sample_interval_ms, exit_reason) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (run["started_at_ms"], run["ended_at_ms"], run["host"], run["platform"],
+             run["python_version"], run["psutil_version"], run["app_version"],
+             run["sample_interval_ms"], run["exit_reason"]))
+    elif row[1] is None and run["ended_at_ms"] is not None:
+        con.execute("UPDATE collector_runs SET ended_at_ms = ?, exit_reason = ? WHERE id = ?",
+                    (run["ended_at_ms"], run["exit_reason"], row[0]))
+
+
+def ingest_batch(
+    con: sqlite3.Connection,
+    *,
+    samples: list[Reading],
+    events: list[dict[str, Any]],
+    runs: list[dict[str, Any]],
+    settings: dict[str, str],
+    now_ms: int,
+) -> dict[str, Any]:
+    """Write one validated agent batch in a single transaction; replays are harmless.
+
+    Samples are keyed by ``ts_ms`` (the host database belongs to one host, so this is
+    ``(host_id, ts_ms)``); duplicates are counted, not re-written. Events are upserted by
+    ``(rule, metric, started_at_ms)`` and runs by ``started_at_ms``.
+    """
+    counts = {"accepted": 0, "duplicates": 0, "events_inserted": 0, "events_updated": 0,
+              "events_unchanged": 0}
+    with con:
+        existing: set[int] = set()
+        stamps = [reading.ts_ms for reading in samples]
+        for start in range(0, len(stamps), 500):
+            chunk = stamps[start:start + 500]
+            marks = ",".join("?" * len(chunk))
+            existing.update(row[0] for row in con.execute(
+                f"SELECT ts_ms FROM samples WHERE ts_ms IN ({marks})", chunk))
+        for reading in samples:
+            if reading.ts_ms in existing:
+                counts["duplicates"] += 1
+                continue
+            con.execute(_SAMPLE_INSERT_SQL, _sample_params(reading))
+            counts["accepted"] += 1
+        for run in runs:
+            _upsert_run(con, run)
+        for event in sorted(events, key=lambda item: item["started_at_ms"]):
+            counts[f"events_{_upsert_event(con, event)}"] += 1
+        for key, value in settings.items():
+            _upsert_setting(con, key, value, now_ms)
+    counts["last_ts_ms"] = last_sample_ts(con)
+    return counts
 
 
 # --------------------------------------------------------------------------------------

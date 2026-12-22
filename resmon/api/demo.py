@@ -313,6 +313,16 @@ class DemoData:
             "warnings": [],
         }
 
+    def host_entry(self) -> dict[str, Any]:
+        """The only host guests see in ``/api/v1/hosts`` (fictional, like all demo data)."""
+        self.ensure_current()
+        latest_ts = self._base_ms
+        return {
+            "id": "local", "name": "demo-node", "kind": "local", "created_at_ms": None,
+            "last_seen_ms": None, "last_sample_ts_ms": latest_ts, "sample_count": None,
+            "interval_ms": self.INTERVAL_MS, "db_size_bytes": None, "status": "ok",
+        }
+
     def system_payload(self) -> dict[str, Any]:
         return {
             "host": "demo-node",

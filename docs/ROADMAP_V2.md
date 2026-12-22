@@ -48,7 +48,7 @@ is complete. v1.0.0 keeps its original scope.
 | 7 | `resmon watch` terminal view | P3 | Low | **Done** (2026-12-22) | `Add resmon watch terminal view` |
 | 8 | `resmon init` setup wizard | P3 | Low | **Done** (2026-12-22) | `Add resmon init setup wizard` |
 | 9 | Container-aware metrics from Linux cgroups | Stretch | Medium–high | **Done** (2026-12-22) | `Add container-aware metrics from Linux cgroups` |
-| 10 | Multi-host agent mode and host selector | Stretch | High | Planned | `Add multi-host agents and host selector` |
+| 10 | Multi-host agent mode and host selector | Stretch | High | Part A done (server side); Part B planned | `Add multi-host agents and host selector` |
 
 Priority: P0 = security or release blocker; P1 = high user value; P2 = strong product depth; P3 = small usability
 wins; Stretch = large or platform-specific work. Commit messages are drafts for the completed diff. After each
@@ -737,18 +737,36 @@ resmon agent --server URL --host-id ID --token TOKEN [--interval-ms MS] [--proce
 
 ### 12.4 Acceptance checklist
 
-- [ ] Two fake agents ingest into separate host DBs; local host stays intact; default API calls return `local`.
-- [ ] Each read route accepts `host`, rejects unknown hosts with 404, and returns isolated data.
-- [ ] Ingestion rejects missing, wrong, or revoked tokens; owner-only host management checks auth and CSRF.
-- [ ] Replayed batches do not duplicate samples or events; event close updates apply once.
+- [x] Two fake agents ingest into separate host DBs; local host stays intact; default API calls return `local`.
+- [x] Each read route accepts `host`, rejects unknown hosts with 404, and returns isolated data.
+- [x] Ingestion rejects missing, wrong, or revoked tokens; owner-only host management checks auth and CSRF.
+- [x] Replayed batches do not duplicate samples or events; event close updates apply once.
 - [ ] Server outage test shows local samples waiting and then syncing after recovery; accepted counts match.
 - [ ] Dashboard host selector switches all panels and exports; stale state is per host.
 - [ ] Demo mode never leaks real host names, tokens, or process names. No host selector appears for a single host.
-- [ ] Existing v1 tests pass with only the local host; no change to existing sample-table schema.
-- [ ] No new Python dependency is added.
+- [x] Existing v1 tests pass with only the local host; no change to existing sample-table schema.
+- [x] No new Python dependency is added (Part A).
 
 Because this phase is large, split it only with owner approval (for example, server/ingest first, then agent/UI).
 If split, each part still ends with its own commit message.
+
+**Split (owner approved, 2026-12-22).** Part A: server side (registry, per-host databases, ingest, `/hosts`,
+`?host=`, `resmon host`). Part B: `resmon agent` with sync and retry, the outage test, and the dashboard host
+selector.
+
+**Part A implementation note (2026-12-22).** `resmon/hosts.py` (registry, tokens), `resmon/ingest.py` (batch
+validation), `repository.ingest_batch` (one transaction, dedupe/upserts), `resmon/api/multihost.py` (`/ingest`,
+`/hosts`), host resolution in `routes.get_con` and the routes that open databases themselves, and `resmon host`.
+Decisions beyond §12: the CLI takes an `id` plus `--name` (not a bare name), because ids appear in URLs and file
+names; removal revokes the token and renames the database instead of deleting it; with login off, host management
+over HTTP is limited to loopback clients because a token grants write access; reported thresholds are stored as
+the host database's threshold override, so `/health` and reports show them, while the editor, alerts, processes and
+live breakdowns stay local-only (400/404/`not_collecting` for agent hosts); `/health?host=` derives collector state
+from the age of the newest ingested sample. Checked over real HTTP (`resmon serve` + `urllib`): 401 without token,
+60 samples accepted then 60 duplicates on replay, per-host reads, `/hosts` status, token absent from the log and
+the registry. See `API_SPECIFICATION.md` §4.16, `DATABASE_DESIGN.md` §12, `PROJECT_SPECIFICATION.md` §6.11, D-044.
+
+**Commit message after Part A:** `Add multi-host server: host registry, ingest API and host-scoped reads`
 
 **Commit message after completion:** `Add multi-host agents and host selector`
 
