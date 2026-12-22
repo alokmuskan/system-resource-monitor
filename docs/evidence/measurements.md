@@ -176,3 +176,27 @@ Windows reports thread and process CPU time in 15.6 ms steps, so per-read figure
 totals are the result. NFR-01 at 5 s: collector 0.182 % (above) plus breakdowns at most 0.091 % is about 0.27 % of one
 core, under 1.0 % (**PASS**). The per-adapter call is the main cost, about 4.7 ms each. The database is unchanged:
 nothing is stored.
+
+## v2 Phase 9 container-aware metrics (2026-12-22)
+
+**Real kernel check.** WSL2 Ubuntu (kernel cgroup v2, Python 3.12.3), `resmon/collector/container.py` run directly
+against `/sys/fs/cgroup` (no psutil needed for the reader). Temporary scopes from `systemd-run --user --scope`.
+
+| Case | `/proc/self/cgroup` | Detected | Reader values |
+|---|---|---|---|
+| No limit | `0::/init.scope` | `detected: false`, both sources `host`, reason `no CPU quota or memory limit below the host` | `cpu.max` = `max 100000`, `memory.max` = `max` |
+| `CPUQuota=50%`, `MemoryMax=512M` | `0::/user.slice/.../app.slice/run-....scope` (nested, no cgroup namespace) | `cgroup_version 2`, `cpu_quota_cores 0.5`, `memory_limit_bytes 536870912` | `cpu.max` = `50000 100000`; used 8.1 MiB of 512 MiB |
+
+| Quota | Load | `ContainerSource.cpu_percent()` over three 2 s windows | Expected |
+|---|---|---|---|
+| 0.5 CPU (`CPUQuota=50%`) | one busy thread | 100.0, 98.0, 95.8 | ~100 % of the allowance |
+| 2.0 CPU (`CPUQuota=200%`) | one busy thread | 50.7, 53.1, 48.8 | ~50 % |
+
+**Not measured here:** Docker/Kubernetes cgroup namespaces (the reader then uses the mount root, covered by the
+fake-tree tests), cgroup v1 on a real kernel, and the Render instance (record `/api/v1/system` → `container` as
+owner after the next deploy).
+
+**Overhead.** Per tick the source reads `cpu.stat`, `memory.current`, `memory.stat` and `memory.swap.current`.
+Measured on this Windows laptop against fake files: 0.46 ms per tick, i.e. 0.009 % of one core at 5 s and 0.046 % at
+1 s, well inside NFR-01. On Linux cgroupfs the reads are served from memory and are not expected to cost more.
+

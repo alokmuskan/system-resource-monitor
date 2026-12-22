@@ -38,9 +38,9 @@ network, OE-06 pause/resume, OE-07 adaptive sampling, OE-08/09 (out of scope for
 **v2 progress:** Phase 1 (owner login and public sample demo mode), Phase 2 (webhook and email alert delivery),
 Phase 3 (dashboard threshold editor with history replay), Phase 4 (Prometheus metrics endpoint), Phase 5
 (live per-volume and per-adapter views), Phase 6 (capacity forecast and HTML reports), Phase 7 (`resmon watch`
-terminal view), and Phase 8 (`resmon init` setup wizard) are done. The remaining phases are container-aware metrics
-and multi-host monitoring. See [`docs/ROADMAP_V2.md`](docs/ROADMAP_V2.md) for scope, order, and acceptance tests.
-The full test suite is 280 tests.
+terminal view), Phase 8 (`resmon init` setup wizard), and Phase 9 (container-aware metrics from Linux cgroups) are
+done. The remaining phase is multi-host monitoring. See [`docs/ROADMAP_V2.md`](docs/ROADMAP_V2.md) for scope, order,
+and acceptance tests. The full test suite is 301 tests.
 
 ### Measured on the development laptop (12 logical CPUs, Windows 11)
 
@@ -179,6 +179,14 @@ Shows the newest stored sample (CPU, memory, disk I/O and space, network, open a
 when no sample arrived for 3 intervals. It reads the **local** database read-only and needs no server, so another
 process must be collecting (`resmon run` or `resmon collect`). For a remote machine, SSH in and run it there.
 Missing, empty, locked, or damaged databases give a one-line error and exit code 2.
+
+### Inside a Linux container
+
+With a CPU quota or memory limit (`docker run --cpus 0.5 --memory 512m`, Kubernetes limits, Render), CPU % is
+measured against the quota (100 % = the whole allowance) and memory against the limit, read from cgroup v2 (v1 best
+effort). The dashboard then shows `Container limit: 0.5 CPU · 512.0 MiB` under the host line. Disk, network and the
+per-core heatmap stay as the container sees them. Without limits, or with `RESMON_CONTAINER_MODE=off`, nothing
+changes. Use a fresh database if you switch between host and container mode.
 
 ### Capacity forecast and HTML reports
 

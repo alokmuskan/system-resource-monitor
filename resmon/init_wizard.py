@@ -207,12 +207,13 @@ def _backup_path(target: Path, stamp: str) -> Path:
 
 def probe_summary(config: Config, *, source: object | None, clock: object | None) -> list[str]:
     """One real reading with the chosen settings; never raises (the config is still written)."""
-    from resmon.collector.metrics import PsutilSource, SystemClock
+    from resmon.collector.container import build_source
+    from resmon.collector.metrics import SystemClock
     from resmon.collector.runner import SamplingSession
 
     try:
         session = SamplingSession(
-            source if source is not None else PsutilSource(),
+            source if source is not None else build_source(config)[0],
             clock if clock is not None else SystemClock(),
             configured_interval_ms=config.collector.interval_ms,
             gap_factor=config.collector.gap_factor,

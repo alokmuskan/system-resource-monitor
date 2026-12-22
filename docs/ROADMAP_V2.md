@@ -9,7 +9,7 @@
 | Target release | 2.0.0 |
 | Depends on | `PROJECT_SPECIFICATION.md`, `TECH_STACK.md`, `API_SPECIFICATION.md`, `DATABASE_DESIGN.md`, `DASHBOARD_SPECIFICATION.md` |
 
-**Planning document.** Phases 1 to 8 are implemented (2026-12-22). The remaining phases are planned. For
+**Planning document.** Phases 1 to 9 are implemented (2026-12-22). The remaining phases are planned. For
 current behavior, `PROJECT_SPECIFICATION.md` and `CHANGELOG.md` are the source of truth. This document defines the v2 scope
 changes, phase order, and acceptance conditions. When a phase is implemented, update the specification set and
 `CHANGELOG.md` with the exact behavior that landed.
@@ -47,7 +47,7 @@ is complete. v1.0.0 keeps its original scope.
 | 6 | Capacity forecast and standalone HTML reports | P2 | Medium | **Done** (2026-12-22) | `Add capacity forecast and HTML reports` |
 | 7 | `resmon watch` terminal view | P3 | Low | **Done** (2026-12-22) | `Add resmon watch terminal view` |
 | 8 | `resmon init` setup wizard | P3 | Low | **Done** (2026-12-22) | `Add resmon init setup wizard` |
-| 9 | Container-aware metrics from Linux cgroups | Stretch | Medium–high | Planned | `Add container-aware metrics from Linux cgroups` |
+| 9 | Container-aware metrics from Linux cgroups | Stretch | Medium–high | **Done** (2026-12-22) | `Add container-aware metrics from Linux cgroups` |
 | 10 | Multi-host agent mode and host selector | Stretch | High | Planned | `Add multi-host agents and host selector` |
 
 Priority: P0 = security or release blocker; P1 = high user value; P2 = strong product depth; P3 = small usability
@@ -655,13 +655,23 @@ view. This addresses the L-12 / OE-08 limitation.
 
 ### 11.3 Acceptance checklist
 
-- [ ] Fake cgroup v2 files give the expected CPU quota math and memory used/limit values.
-- [ ] Unlimited or missing limits fall back to host values with the correct source in `/api/v1/system`.
-- [ ] Unreadable/invalid cgroup files do not crash sampling; fallback works.
-- [ ] Non-Linux and cgroup-unavailable environments keep v1 behavior.
-- [ ] Demo mode uses fictional container facts only.
-- [ ] Collector overhead stays within NFR-01; record any change.
-- [ ] Docs and Render notes explain semantics and the mixed-mode limitation.
+- [x] Fake cgroup v2 files give the expected CPU quota math and memory used/limit values.
+- [x] Unlimited or missing limits fall back to host values with the correct source in `/api/v1/system`.
+- [x] Unreadable/invalid cgroup files do not crash sampling; fallback works.
+- [x] Non-Linux and cgroup-unavailable environments keep v1 behavior.
+- [x] Demo mode uses fictional container facts only.
+- [x] Collector overhead stays within NFR-01; record any change.
+- [x] Docs and Render notes explain semantics and the mixed-mode limitation.
+
+**Implementation note (2026-12-22).** `resmon/collector/container.py` has a `CgroupReader` (injectable root, so tests
+use fake v2/v1 trees), `detect()`, a thread-safe `ContainerState`, and `ContainerSource`, which wraps `PsutilSource`
+and replaces only `cpu_percent`, `memory` and `swap_used`. `cli._start_collector`, `resmon probe` and the `resmon
+init` probe build it; an injected test source is never wrapped. Decisions beyond §11.1: memory "used" is usage
+minus `inactive_file` (the working set), CPU % is clamped to 100, and a quota or limit at or above the host's CPUs or
+RAM is treated as no limit. Checked on a real WSL2 cgroup v2 kernel under `systemd-run` scopes (0.5 and 2.0 CPU,
+512 MiB). Not checked: Docker/Kubernetes namespaces, real cgroup v1, and the Render instance; §11.2's "test the live
+endpoint after deploy" is left for the next deploy. See `RESOURCE_COLLECTION.md` §2.8, `PROJECT_SPECIFICATION.md`
+§6.10, `DASHBOARD_SPECIFICATION.md` §18, and D-043.
 
 **Commit message after completion:** `Add container-aware metrics from Linux cgroups`
 

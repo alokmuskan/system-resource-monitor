@@ -560,3 +560,12 @@ The Window statistics download row gains **HTML report**, a link to `GET /api/v1
 selected window; the browser downloads one self-contained file (§4.15 of the API specification). Demo guests get
 the sample report.
 
+## 18. v2 Phase 9: container limit line
+
+When `/api/v1/system` reports `container.detected`, a second masthead line under the host facts reads
+`Container limit: 0.5 CPU · 512.0 MiB — CPU and memory are shown against this limit` (only the limits that apply;
+`(CPU: host view)` or `(memory: host view)` when one of them is not limited or fell back). It is hidden otherwise,
+including on Windows, macOS, `resmon serve`, and for demo guests. The CPU and memory tiles and charts need no other
+change: the stored values already use the limit as 100 % and as total. The host line keeps the host CPU count and
+RAM so both views stay visible.
+

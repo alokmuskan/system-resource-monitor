@@ -219,6 +219,38 @@ both count the same bytes. Windows does not count loopback traffic (L-04), so `L
 
 ---
 
+### 2.8 Container-aware CPU and memory (v2 Phase 9, Linux cgroups)
+
+`collector.container_mode = "auto"` (default; `RESMON_CONTAINER_MODE`) wraps the psutil source in
+`resmon/collector/container.py` on Linux when a cgroup limit applies. `"off"` keeps the host view everywhere.
+
+| Property | CPU | Memory |
+|---|---|---|
+| cgroup v2 files | `cpu.max` (`quota period` or `max`), `cpu.stat` `usage_usec` | `memory.max`, `memory.current`, `memory.stat` `inactive_file`, `memory.swap.current` |
+| cgroup v1 (best effort) | `cpu.cfs_quota_us` / `cpu.cfs_period_us`, `cpuacct.usage` | `memory.limit_in_bytes`, `memory.usage_in_bytes`, `memory.stat` `total_inactive_file` |
+| Directory | v2: the `0::/path` line of `/proc/self/cgroup` under `/sys/fs/cgroup`, else the mount root (cgroup namespace) | same |
+| Applies when | quota is numeric and below the host logical CPU count | limit is numeric and below host RAM |
+| Formula | `Δusage / (Δmonotonic × quota_cores) × 100`, one decimal, clamped to 0–100 | `used = current − inactive_file` (≥ 0, ≤ limit); `total = limit`; `available = limit − used` |
+| Swap | — | v2 `memory.swap.current` when present, else the existing host swap value |
+
+- 100 % CPU means the full container allowance (e.g. 0.5 CPU). Short bursts above the quota are clamped. A counter
+  that goes backwards gives `null` for one tick, never `0`.
+- Memory "used" excludes inactive file cache, which the kernel reclaims before the limit is reached; this is the
+  working set that `docker stats` and Kubernetes show.
+- Per-core CPU (heatmap), kernel counters, disk I/O, disk space and network stay the counters visible inside the
+  container; cgroup disk or network limits are out of scope.
+- A missing file, a permission error or an unexpected format during detection keeps that metric on the host view
+  (`reason` says why). The same during a run switches it to the host value for the rest of the run, logs one
+  warning, and shows in `/api/v1/health` warnings and `/api/v1/system` `container.fallbacks`.
+- Windows, macOS, and Linux without a cgroup limit behave exactly as v1 (the source is not wrapped).
+- The sample schema is unchanged: the same columns hold container-aware values. A database that mixes rows from
+  host mode and container mode compares different denominators; start a fresh database when switching mode.
+
+Measured: the extra reads cost about 0.46 ms per tick on Windows test files (about 0.009 % of one core at 5 s).
+On a real WSL2 kernel (cgroup v2) under a systemd scope with `CPUQuota=50%` / `MemoryMax=512M`, detection reported
+0.5 CPU and 512 MiB from the nested `/proc/self/cgroup` path, and one busy thread read 96–100 %; with
+`CPUQuota=200%` it read 49–53 % (`docs/evidence/measurements.md`).
+
 ## 3. Sampling cadence
 
 | Rule | Value / behavior |

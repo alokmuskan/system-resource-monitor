@@ -30,6 +30,20 @@ MIB = 1024 * 1024
 GIB = 1024 * MIB
 
 
+# v2 Phase 9: the sample host is a fictional 16 GiB machine, not a container; never the real facts.
+DEMO_CONTAINER: dict[str, Any] = {
+    "mode": "auto",
+    "detected": False,
+    "cgroup_version": None,
+    "cpu_source": "host",
+    "memory_source": "host",
+    "cpu_quota_cores": None,
+    "memory_limit_bytes": None,
+    "reason": "sample data: not a container",
+    "fallbacks": {},
+}
+
+
 class DemoData:
     """Build and maintain the read-only sample database used for public demo requests."""
 
@@ -294,6 +308,8 @@ class DemoData:
                 "clear_margin_ratio": demo_anomaly.clear_margin_ratio,
             },
             "events": {"total": counts["events"], "open": counts["open_events"]},
+            "container": {key: DEMO_CONTAINER[key] for key in
+                          ("detected", "cgroup_version", "cpu_source", "memory_source")},
             "warnings": [],
         }
 
@@ -310,6 +326,7 @@ class DemoData:
             "cpu": {"logical": self.CORES, "physical": 4},
             "mem_total_bytes": 16 * GIB,
             "swap_total_bytes": 2 * GIB,
+            "container": dict(DEMO_CONTAINER, fallbacks={}),
             "volumes": [
                 {"device": "/data", "fstype": "ext4", "total_bytes": 256 * GIB, "used_bytes": 122 * GIB},
                 {"device": "/var/log", "fstype": "ext4", "total_bytes": 64 * GIB, "used_bytes": 18 * GIB},

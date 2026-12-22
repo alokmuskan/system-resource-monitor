@@ -1010,6 +1010,33 @@ is line-based; there is no arrow-key menu, which keeps it dependency-free and te
 
 ---
 
+## D-043 — Container-aware CPU and memory: wrap the source, working-set memory, host fallback
+
+**Date.** 2026-12-22 · **Status.** Accepted
+
+**Context.** v2 Phase 9 (OE-08, L-12). Inside a container psutil reports the whole host or VM, so a container
+capped at 0.5 CPU and 512 MiB can look idle while it is throttled or about to be killed. The roadmap fixed the
+sources (cgroup v2 first, v1 best effort) but left the memory definition, burst handling, and the case of a limit
+larger than the host open.
+
+**Decision.** A `ContainerSource` wraps the psutil source and replaces only CPU, memory and swap, so the sampling
+loop, rates, detector and schema are unchanged. CPU % is `Δusage / (Δtime × quota_cores)`, clamped to 100 because
+the quota is enforced per period and short bursts would otherwise show above 100 %. Memory used is usage minus
+inactive file cache (the working set `docker stats` and Kubernetes report), because the kernel reclaims that cache
+before the limit is reached. A quota or limit at or above the host's CPUs or RAM limits nothing, so the host view is
+kept. Any read problem keeps or switches that metric to the host value with one warning and is visible in
+`/api/v1/health` and `/api/v1/system`; a value is never invented. Per-core CPU and kernel counters stay host-wide.
+
+**Consequences.** (+) Correct "how close to my limit" numbers in Docker, Kubernetes and Render with no setting.
+(+) Windows, macOS and unlimited Linux run unchanged code paths. (−) A database mixing host-mode and container-mode
+rows compares different denominators; documented, with a fresh database recommended. (−) cgroup v1 and namespaced
+containers are covered by fake-tree tests only.
+
+**Related.** OE-08, L-12, NFR-01, `ROADMAP_V2.md` Phase 9, `RESOURCE_COLLECTION.md` §2.8,
+`PROJECT_SPECIFICATION.md` §6.10.
+
+---
+
 ## Open decisions (none remaining)
 
 All six items raised during the documentation phase are now closed. `PROJECT_SPECIFICATION.md` §13 keeps the

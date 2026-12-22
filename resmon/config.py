@@ -28,9 +28,11 @@ ENV_OVERRIDES: dict[str, tuple[str, ...]] = {
     "RESMON_PORT": ("api", "port"),
     "RESMON_PUBLIC_DEMO": ("api", "public_demo"),
     "RESMON_LOG_LEVEL": ("logging", "level"),
+    "RESMON_CONTAINER_MODE": ("collector", "container_mode"),
 }
 
 LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+CONTAINER_MODES = ("auto", "off")
 ALERT_SEVERITIES = ("warning", "critical")
 ALERT_WEBHOOK_KINDS = ("generic", "slack", "discord")
 # Same ceiling as C-01 (10 GiB/s); rate thresholds above it are rejected at startup and in the
@@ -54,6 +56,7 @@ class CollectorConfig:
     interval_ms: int = 5000  # P-01 default 5 s (D-026); 1000 ms for demonstrations
     gap_factor: int = 3  # P-11
     disk_space_path: str = ""  # P-31: empty = volume containing the database
+    container_mode: str = "auto"  # v2 Phase 9: "auto" uses Linux cgroup limits, "off" = host view
 
 
 @dataclass(frozen=True)
@@ -328,6 +331,11 @@ def validate(config: Config) -> None:
     if not MIN_INTERVAL_MS <= interval <= MAX_INTERVAL_MS:
         raise ConfigError(
             f"collector.interval_ms must be between {MIN_INTERVAL_MS} and {MAX_INTERVAL_MS}, got {interval}"
+        )
+    if config.collector.container_mode not in CONTAINER_MODES:
+        raise ConfigError(
+            f"collector.container_mode must be one of {', '.join(CONTAINER_MODES)}, "
+            f"got {config.collector.container_mode!r}"
         )
     if config.collector.gap_factor < 1:
         raise ConfigError(

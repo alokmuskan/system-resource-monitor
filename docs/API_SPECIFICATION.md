@@ -308,9 +308,24 @@ collected at startup.
     { "device": "D:\\", "fstype": "NTFS", "total_bytes": 511101108224, "used_bytes": 201250991104 }
   ],
   "interfaces": ["Wi-Fi", "Ethernet", "Loopback Pseudo-Interface 1"],
-  "monitored_disk_space_path": "D:\\"
+  "monitored_disk_space_path": "D:\\",
+  "container": {
+    "mode": "auto", "detected": false, "cgroup_version": null, "cpu_source": "host",
+    "memory_source": "host", "cpu_quota_cores": null, "memory_limit_bytes": null,
+    "reason": "not Linux", "fallbacks": {}
+  }
 }
 ```
+
+`container` (v2 Phase 9) says which CPU and memory view the collector in this process uses. Inside a limited
+Linux container it reads, for example, `"detected": true, "cgroup_version": 2, "cpu_source": "cgroup",
+"memory_source": "cgroup", "cpu_quota_cores": 0.5, "memory_limit_bytes": 536870912`. `cpu_source` and
+`memory_source` are `cgroup` or `host`; `reason` explains a host view (`not Linux`, `container_mode = off`,
+`no cgroup hierarchy found`, `no CPU quota or memory limit below the host`, or a file error). `fallbacks` lists
+metrics that switched to the host value after a read failure during the run. `mem_total_bytes` and `cpu` stay the
+host values; the limits are in `container`. `resmon serve` reports `"reason": "not_collecting"` with null sources,
+and demo guests get fictional facts (`"reason": "sample data: not a container"`). `/api/v1/health` adds
+`container` with `detected`, `cgroup_version`, `cpu_source`, `memory_source`, and a warning per fallback.
 
 `interfaces` is informational only; the aggregate network metric covers all of them (L-04). Fields that cannot
 be determined on the platform are `null` (e.g. `cpu.physical` on some systems) — never guessed.

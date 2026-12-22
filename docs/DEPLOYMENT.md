@@ -230,6 +230,10 @@ python -m resmon run --host 0.0.0.0 --port 8000
   cookie gets the `Secure` flag from the forwarded HTTPS scheme.
 - `/api/v1/health` always returns 200 for Render health checks, but a logged-out response with auth on contains only
   `status` and `app_version`.
+- Render runs the service inside a Linux container. With the default `collector.container_mode = "auto"`, the
+  owner view reports CPU and memory against the instance's cgroup limits once Phase 9 is deployed; check
+  `/api/v1/system` → `container` as owner after a deploy. Set `RESMON_CONTAINER_MODE=off` for the shared host view.
+  Demo guests always see fictional sample facts.
 
 #### Alert delivery (webhook and email, v2 Phase 2)
 
@@ -590,10 +594,22 @@ docker build -t resmon .
 docker run --rm -p 127.0.0.1:8000:8000 -v "$PWD/data:/app/data" resmon
 ```
 
+```bash
+docker run --rm --cpus 0.5 --memory 512m -p 127.0.0.1:8000:8000 -v "$PWD/data:/app/data" resmon
+```
+
+**Container-aware metrics (v2 Phase 9).** With `--cpus` and/or `--memory` (or Kubernetes limits), the default
+`collector.container_mode = "auto"` reads the cgroup and shows CPU against the quota (100 % = 0.5 CPU above) and
+memory against the limit; the dashboard masthead shows `Container limit: 0.5 CPU · 512.0 MiB`. Without limits, or
+with `RESMON_CONTAINER_MODE=off`, the host/VM view of v1 is shown. `resmon run` prints `container limits: ...` at
+start when they apply. Do not mix host-mode and container-mode rows in one database: start a fresh one when you
+switch.
+
 Limitations that **must** be stated if this is used:
 
-- CPU and memory describe the container's cgroup view, not the host (cgroup-aware collection is OE-08, not
-  planned).
+- Only CPU and memory follow the cgroup limits. Disk I/O, disk space and network are the counters the container
+  sees; cgroup I/O or network limits are not read.
+- Per-core CPU (heatmap) and kernel counters still describe the host CPUs.
 - Disk and network counters may reflect host devices depending on the platform and driver.
 - Without `SYS_PTRACE`/host `/proc` mounts, some per-process information is unavailable.
 - The bind mount is what preserves history across container restarts.

@@ -107,7 +107,8 @@ optional Prometheus `GET /metrics` endpoint (`[metrics] enabled`, `RESMON_METRIC
 **Phase 6 is implemented:** a linear disk-space trend (`GET /api/v1/forecast`) and standalone HTML reports
 (`GET /api/v1/report`, `resmon report`), both read-only (§6.7). **Phase 7 is implemented:** `resmon watch`, a
 read-only terminal view of the local database (§6.8). **Phase 8 is implemented:** `resmon init`, a guided
-config file wizard (§6.9). These
+config file wizard (§6.9). **Phase 9 is implemented:** container-aware CPU and memory from Linux cgroups
+(§6.10). These
 are additive and stay off unless configured, so the **v1.0.0** scope and defaults above still describe local use.
 The later phases (
 `resmon init`, container-aware metrics, multi-host) are **not implemented yet**. When a later v2 phase lands,
@@ -164,7 +165,7 @@ These were verified against psutil 7.2.2 on the reference machine unless marked 
 | L-09 | System counters can reset (adapter re-enable, VPN reconnect, device reinstall, container restart) | Negative deltas produce nonsense rates | Negative delta → rate recorded as `0` and a `counter_reset` warning is logged (RC-09) |
 | L-10 | Wall clock can move (NTP step, manual change); sleep/hibernate freezes the sampler | A long gap would be divided by a small interval and reported as a spike | Rates use monotonic time; a gap > 3 × interval marks the sample `is_gap=1`, stores `NULL` rates, and closes open episodes (RC-08) |
 | L-11 | Reading counters itself costs CPU time | Monitoring overhead distorts the measurement | Overhead target NFR-01; overhead is measured and reported, not claimed |
-| L-12 | Virtualized/cloud machines expose synthetic devices and shared CPUs | Absolute values are host-dependent | Thresholds are configurable per machine (AD-06); defaults are documented as generic |
+| L-12 | Virtualized/cloud machines expose synthetic devices and shared CPUs | Absolute values are host-dependent | Thresholds are configurable per machine (AD-06); defaults are documented as generic. **v2 Phase 9:** inside a Linux container with a cgroup CPU quota or memory limit, CPU and memory are reported against that limit (§6.10) |
 
 ## 5. Requirements
 
@@ -226,7 +227,7 @@ Identifiers are stable and referenced by `SYSTEM_ARCHITECTURE.md`, `API_SPECIFIC
 | OE-05 | Threshold-only alert delivery (desktop notification or webhook) | Demonstrates eventing | Introduces outbound network + secrets | 7 |
 | OE-06 | Pause/resume collection from the dashboard | Convenient demo control | Needs a state endpoint + UI state | 7 |
 | OE-07 | Adaptive sampling (fast when anomalies are active) | Interesting scheduling trade-off | Makes intervals irregular → complicates rates and bucketing | 7 |
-| OE-08 | Container/cgroup-aware collection | Correct metrics inside containers | Requires platform-specific code paths | Not planned |
+| OE-08 | Container/cgroup-aware collection | Correct metrics inside containers | Requires platform-specific code paths | **Done in v2 Phase 9** for CPU and memory (§6.10); disk/network limits out of scope |
 | OE-09 | Multi-host aggregation | — | Violates scope §3.2 | Not planned |
 
 Optional items may be attempted **only** after the current phase's completion criteria are met, and must
@@ -426,6 +427,18 @@ limits are taken from `Config` and `validate`, never copied. Secrets are never a
 chosen settings is shown before writing; its failure is informational. The output is checked by `load_config` (no
 warnings, every chosen value round-trips) and replaces the target atomically; `--force` keeps a timestamped backup.
 `--non-interactive` uses the defaults. Exit `2` when nothing was written.
+
+### 6.10 v2 Phase 9 container-aware metrics
+
+| Key | Default | Meaning |
+|---|---|---|
+| `collector.container_mode` | `"auto"` | `auto`: on Linux, use cgroup v2 (v1 best effort) CPU quota and memory limit when they are below the host; `off`: host view (env `RESMON_CONTAINER_MODE`) |
+
+CPU % is relative to the quota (100 % = the full allowance); memory uses the limit as total and usage minus inactive
+file cache as used; cgroup v2 swap replaces host swap when present. Other metrics are unchanged. Any read problem
+keeps or switches that metric to the host value with one warning. `/api/v1/system` reports a `container` object and
+`/api/v1/health` a summary. Rows from host and container mode are not comparable; use a fresh database when the
+mode changes. Formulas and guards: `RESOURCE_COLLECTION.md` §2.8.
 
 ## 7. Units, timestamps, and data conventions
 

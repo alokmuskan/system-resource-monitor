@@ -26,7 +26,8 @@ from resmon import __version__
 from resmon.alerts import AlertDispatcher, AlertService
 from resmon.api.schemas import sample_payload
 from resmon.collector.breakdowns import BreakdownMonitor
-from resmon.collector.metrics import PsutilSource, Reading, SystemClock
+from resmon.collector.container import ContainerState, build_source
+from resmon.collector.metrics import Reading, SystemClock
 from resmon.collector.processes import ProcessMonitor
 from resmon.collector.runner import (
     CollectorStatus,
@@ -133,7 +134,7 @@ def cmd_probe(
         return 2
 
     session = SamplingSession(
-        source if source is not None else PsutilSource(),
+        _container_source(config, source, write_err)[0],
         clock if clock is not None else SystemClock(),
         configured_interval_ms=config.collector.interval_ms,
         gap_factor=config.collector.gap_factor,
@@ -197,13 +198,31 @@ def _start_processes(config: Config, write_err: Callable[[str], None]) -> Proces
     return monitor
 
 
+def _container_source(config: Config, source: object | None,
+                      write_err: Callable[[str], None]) -> tuple[object, ContainerState]:
+    """v2 Phase 9: the real source, wrapped for cgroup limits when they apply."""
+    if source is not None:  # an injected (test) source is used as is
+        return source, ContainerState(mode=config.collector.container_mode,
+                                      reason="custom source")
+    wrapped, state = build_source(config)
+    if state.detected:
+        cpu = f"{state.cpu_quota_cores:g} CPU" if state.cpu_source == "cgroup" else "host CPU"
+        memory = (_fmt_bytes(state.memory_limit_bytes) if state.memory_source == "cgroup"
+                  else "host memory")
+        write_err(f"container limits: {cpu}, {memory} (cgroup v{state.cgroup_version}); "
+                  "CPU and memory are shown against them")
+    return wrapped, state
+
+
 def _start_collector(config: Config, *, source: object | None, clock: object | None,
                      write_err: Callable[[str], None], max_ticks: int | None = None,
                      processes: ProcessMonitor | None = None,
                      alerts: AlertService | None = None,
                      thresholds: ThresholdManager | None = None) -> SamplingLoop | int:
-    loop = SamplingLoop(config, source=source, clock=clock, max_ticks=max_ticks,  # type: ignore[arg-type]
+    container = _container_source(config, source, write_err)
+    loop = SamplingLoop(config, source=container[0], clock=clock, max_ticks=max_ticks,  # type: ignore[arg-type]
                         processes=processes, alerts=alerts, thresholds=thresholds)
+    loop.container = container[1]  # type: ignore[attr-defined]
     loop.start()
     loop.ready.wait(timeout=30)
     if loop.error is not None:
@@ -229,7 +248,8 @@ def _serve(config: Config, collector: CollectorStatus | None,
            write_err: Callable[[str], None], processes: ProcessMonitor | None = None,
            alerts: AlertService | None = None,
            thresholds: ThresholdManager | None = None,
-           breakdowns: BreakdownMonitor | None = None) -> int:
+           breakdowns: BreakdownMonitor | None = None,
+           container: ContainerState | None = None) -> int:
     """Run Uvicorn in the main thread; it owns SIGINT/SIGTERM and returns on Ctrl+C."""
     import uvicorn
 
@@ -238,7 +258,7 @@ def _serve(config: Config, collector: CollectorStatus | None,
 
     try:
         app = create_app(config, collector=collector, processes=processes, alerts=alerts,
-                         thresholds=thresholds, breakdowns=breakdowns)
+                         thresholds=thresholds, breakdowns=breakdowns, container=container)
     except AuthConfigError as exc:
         write_err(f"error: {exc}")
         return exc.exit_code
@@ -280,7 +300,8 @@ def cmd_run(args: argparse.Namespace, config: Config, *, write_err: Callable[[st
     breakdowns.start()
     try:
         server_rc = _serve(config, loop.status, write_err, processes, alerts=alerts,
-                           thresholds=thresholds, breakdowns=breakdowns)
+                           thresholds=thresholds, breakdowns=breakdowns,
+                           container=getattr(loop, "container", None))
     finally:
         breakdowns.stop()
         collector_rc = _stop_collector(loop, write_err)

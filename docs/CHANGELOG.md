@@ -10,6 +10,33 @@ labelled explicitly, because a version number that implies working software when
 
 ## [Unreleased]
 
+### Added — v2 Phase 9: container-aware metrics from Linux cgroups
+
+- **Collector:** `resmon/collector/container.py` reads cgroup v2 (`cpu.max`, `cpu.stat`, `memory.max`,
+  `memory.current`, `memory.stat`, `memory.swap.current`) and cgroup v1 as best effort. Inside a limited Linux
+  container CPU % is relative to the quota (100 % = the allowance, clamped) and memory uses the limit as total and
+  usage minus inactive file cache as used; cgroup v2 swap replaces host swap when present. Disk, network, per-core
+  CPU and kernel counters are unchanged. A quota or limit at or above the host limits nothing.
+- **Fallback:** missing, unreadable or malformed files keep or switch that metric to the host value, with one warning
+  and a `fallbacks` entry; sampling never fails and no value is invented. Windows, macOS and unlimited Linux keep v1
+  behaviour (the source is not wrapped).
+- **Config:** `collector.container_mode = "auto" | "off"`, env `RESMON_CONTAINER_MODE`.
+- **API:** `/api/v1/system` adds `container` (`mode`, `detected`, `cgroup_version`, `cpu_source`, `memory_source`,
+  `cpu_quota_cores`, `memory_limit_bytes`, `reason`, `fallbacks`); `/api/v1/health` adds a summary and fallback
+  warnings. `serve` reports `not_collecting`; demo guests get fictional facts.
+- **Dashboard:** `Container limit: 0.5 CPU · 512.0 MiB` masthead line when limits apply (checked in dark and light).
+- **CLI:** `resmon run`/`collect` print the limits at start; `resmon probe` and the `resmon init` probe use the same
+  source.
+- **Measured:** on a real WSL2 cgroup v2 kernel, a `CPUQuota=50%`/`MemoryMax=512M` scope was detected as 0.5 CPU /
+  512 MiB from the nested `/proc/self/cgroup` path; one busy thread read 96–100 % at 0.5 CPU and 49–53 % at 2 CPU.
+  Extra reads cost about 0.46 ms per tick (0.009 % of one core at 5 s).
+- **Docs:** RESOURCE_COLLECTION §2.8, PROJECT L-12/OE-08/§6.10, API §4.2, DASHBOARD §18, DEPLOYMENT (Docker limits,
+  Render note), README, docs page, config example, ROADMAP, D-043, measurements.
+- **Tests:** `tests/test_container.py` adds 21 tests on fake v2/v1 trees: detection, nested path, unlimited and
+  oversized limits, v1, non-Linux/off/no hierarchy, invalid and unreadable files, quota math with clamp and reset,
+  working-set memory and swap, pass-through metrics, mid-run fallback with one warning, collector integration,
+  `/system`/`/health`, `serve`, demo, config, and source wrapping. Full suite: 301 passed; `ruff check .` clean.
+
 ### Added — v2 Phase 8: `resmon init` setup wizard
 
 - **Command:** `resmon init [--config PATH] [--force] [--non-interactive]` asks for the bind host and port, sampling

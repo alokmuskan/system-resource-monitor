@@ -48,6 +48,7 @@
   line-height: 1.12;
   letter-spacing: -0.028em;
 }
+.host-line.container-line { margin-top: 2px; color: var(--ink-2); }
 .host-line {
   margin: 6px 0 0;
   color: var(--muted);

@@ -36,6 +36,7 @@ from resmon.api.metrics import router as metrics_router
 from resmon.api.metrics import token_from_env
 from resmon.api.routes import ApiError, router
 from resmon.collector.breakdowns import BreakdownMonitor
+from resmon.collector.container import ContainerState
 from resmon.collector.processes import ProcessMonitor
 from resmon.collector.runner import CollectorStatus, host_facts
 from resmon.config import Config
@@ -120,6 +121,7 @@ def create_app(
     thresholds: ThresholdManager | None = None,
     metrics_token: str | None = None,
     breakdowns: BreakdownMonitor | None = None,
+    container: ContainerState | None = None,
 ) -> FastAPI:
     config = config or Config()
     auth = auth if auth is not None else AuthManager.from_env()
@@ -164,6 +166,8 @@ def create_app(
     app.state.metrics_token = metrics_token if metrics_token else token_from_env()
     app.state.demo = demo_obj
     app.state.system = {**system_facts(config), "processes_enabled": processes is not None}
+    # v2 Phase 9: live, because a cgroup read failure can switch a metric back to the host view.
+    app.state.container = container
 
     @app.exception_handler(ApiError)
     async def _api_error(_: Request, exc: ApiError) -> JSONResponse:

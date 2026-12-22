@@ -1732,6 +1732,23 @@
       `${s.host} · ${s.platform} · ${s.cpu.logical} logical CPUs` +
       `${s.cpu.physical ? ` (${s.cpu.physical} physical)` : ""} · ${fmtBytes(s.mem_total_bytes)} RAM` +
       (s.boot_time_ms ? ` · up ${fmtUptime(Date.now() - s.boot_time_ms)}` : "");
+    renderContainer(s.container);
+  }
+
+  // v2 Phase 9: CPU and memory are shown against the container limit when one applies.
+  function renderContainer(c) {
+    const line = $("#container-line");
+    if (!c || !c.detected) {
+      line.hidden = true;
+      return;
+    }
+    const parts = [];
+    if (c.cpu_source === "cgroup" && c.cpu_quota_cores) parts.push(`${c.cpu_quota_cores} CPU`);
+    if (c.memory_source === "cgroup" && c.memory_limit_bytes) parts.push(fmtBytes(c.memory_limit_bytes));
+    line.textContent = `Container limit: ${parts.join(" · ")} — CPU and memory are shown against this limit` +
+      (c.cpu_source !== "cgroup" ? " (CPU: host view)" : "") +
+      (c.memory_source !== "cgroup" ? " (memory: host view)" : "");
+    line.hidden = false;
   }
 
   // ---------------------------------------------------------------- wiring

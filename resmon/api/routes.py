@@ -36,6 +36,7 @@ from resmon.api.auth import (
     request_session,
     session_cookie,
 )
+from resmon.collector import container as container_mod
 from resmon.collector.breakdowns import not_collecting_payloads
 from resmon.collector.runner import CollectorStatus
 from resmon.config import Config
@@ -313,6 +314,9 @@ def api_health(request: Request) -> dict[str, Any]:
     for group, value in availability.items():
         if value != "ok":
             warnings.append(f"{group.replace('_', ' ')}: {value}")
+    container = _container_payload(request)
+    for metric, reason in container["fallbacks"].items():
+        warnings.append(f"container {metric}: cgroup read failed ({reason}); showing host values")
 
     if (not writable or status.write_errors > 0 or "error" in availability.values()
             or status.state == "failed"):
@@ -352,6 +356,8 @@ def api_health(request: Request) -> dict[str, Any]:
             "last_prune_ts_ms": status.last_prune_ts_ms,
         },
         "metrics_available": availability,
+        "container": {key: container[key] for key in
+                      ("detected", "cgroup_version", "cpu_source", "memory_source")},
         "thresholds": {
             "cpu_percent": limits["cpu"],
             "memory_percent": limits["memory"],
@@ -382,7 +388,13 @@ def api_system(request: Request) -> dict[str, Any]:
         raise ApiError(401, "unauthorized", "login required")
     if mode == "demo":
         return request.app.state.demo.system_payload()
-    return request.app.state.system
+    return {**request.app.state.system, "container": _container_payload(request)}
+
+
+def _container_payload(request: Request) -> dict[str, Any]:
+    """v2 Phase 9: which CPU/memory view the collector in this process uses."""
+    state = getattr(request.app.state, "container", None)
+    return state.payload() if state is not None else container_mod.not_collecting_payload()
 
 
 # --------------------------------------------------------------------------------------
